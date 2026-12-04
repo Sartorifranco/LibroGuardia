@@ -315,6 +315,7 @@ function AccessGpsAdminSection({ pendingAction, runAction }) {
         <p className="historial-meta">Datos para el instalador. No hace falta tocarlos el primer día.</p>
         <label className="field-label">
           URL del proveedor
+          <HelpTip text="Tiene que empezar con https:// y ser la del proveedor. Si la cambiás, volvé a escribir el token." />
           <input
             className="input-field"
             aria-label="URL del proveedor"

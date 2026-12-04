@@ -6,6 +6,8 @@
  * Contrato:
  *   id, displayName
  *   resolveCredentials(config) → { apiUrl, apiKey, ... }
+ *   parseApiUrl(raw) → { hostname, base } solo si la URL es https y su host está autorizado; si no, null
+ *   URL_NOT_ALLOWED_MESSAGE → string
  *   isConfigured(config) → boolean
  *   missingConfigMessage → string
  *   fetchDevices(config) → Promise<any[]>

@@ -201,14 +201,6 @@ const sanitizeFleetGpsUpdates = (body = {}) => {
   if (typeof body.provider === 'string' && body.provider.trim()) {
     updates.provider = body.provider.trim();
   }
-  if (typeof body.apiUrl === 'string' && body.apiUrl.trim()) {
-    updates.apiUrl = body.apiUrl.trim().replace(/\/$/, '');
-  }
-  if (typeof body.apiKey === 'string'
-    && body.apiKey.trim()
-    && body.apiKey.trim() !== API_KEY_MASK) {
-    updates.apiKey = body.apiKey.trim();
-  }
   if (typeof body.requireMotion === 'boolean') updates.requireMotion = body.requireMotion;
   if (typeof body.autoRegisterMovements === 'boolean') {
     updates.autoRegisterMovements = body.autoRegisterMovements;
@@ -273,12 +265,60 @@ const stripUndefined = (value = {}) => Object.fromEntries(
   Object.entries(value).filter(([, entry]) => entry !== undefined)
 );
 
+const badRequest = (message) => Object.assign(new Error(message), { status: 400 });
+
+const readNewApiKey = (value) => {
+  if (typeof value !== 'string') return '';
+  const key = value.trim();
+  return key && key !== API_KEY_MASK ? key : '';
+};
+
+const hasValue = (value) => (typeof value === 'string' ? Boolean(value.trim()) : value != null);
+
+/**
+ * El token guardado (o el de UBIKA_API_TOKEN) solo se conserva si el host no cambia:
+ * apuntar a otro host exige escribir un token nuevo.
+ */
+const resolveCredentialUpdates = (provider, stored, newTarget, newApiKey) => {
+  const updates = {};
+  if (newApiKey) updates.apiKey = newApiKey;
+  if (!newTarget) return updates;
+
+  const currentTarget = provider.parseApiUrl(
+    stored.apiUrl || process.env.UBIKA_API_URL || DEFAULT_FLEET_GPS.apiUrl
+  );
+  const hostChanged = !currentTarget || currentTarget.hostname !== newTarget.hostname;
+  const existingKey = provider.resolveCredentials({ apiKey: stored.apiKey }).apiKey;
+  if (hostChanged && existingKey && !newApiKey) {
+    throw badRequest('Cambiaste la URL del proveedor GPS: escribí de nuevo el token para ese proveedor.');
+  }
+  updates.apiUrl = newTarget.base;
+  return updates;
+};
+
 const saveFleetGpsConfig = async (db, FieldValue, body) => {
-  const updates = stripUndefined(sanitizeFleetGpsUpdates(body));
-  await db.collection('settings').doc('fleetGps').set({
-    ...updates,
-    updatedAt: FieldValue.serverTimestamp()
-  }, { merge: true });
+  // Una sola lectura del cuerpo: lo que se valida es exactamente lo que se guarda.
+  const input = { ...(body || {}) };
+  const updates = stripUndefined(sanitizeFleetGpsUpdates(input));
+  const ref = db.collection('settings').doc('fleetGps');
+  const newApiKey = readNewApiKey(input.apiKey);
+  const wantsUrl = hasValue(input.apiUrl);
+
+  await db.runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    const stored = snap.exists ? snap.data() : {};
+    const provider = getGpsProvider(updates.provider || stored.provider);
+    let newTarget = null;
+    if (wantsUrl) {
+      newTarget = provider.parseApiUrl(input.apiUrl);
+      if (!newTarget) throw badRequest(provider.URL_NOT_ALLOWED_MESSAGE);
+    }
+    tx.set(ref, {
+      ...updates,
+      ...resolveCredentialUpdates(provider, stored, newTarget, newApiKey),
+      updatedAt: FieldValue.serverTimestamp()
+    }, { merge: true });
+  });
   return getFleetGpsConfig(db);
 };
 
