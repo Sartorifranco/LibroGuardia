@@ -57,7 +57,7 @@ const {
   sendServerError,
   sendRouteError
 } = require('../middleware/auth');
-const { resolveAuthUsername } = require('../lib/lectores');
+const { resolveAuthUsername, listDoorIdsForKioskUser } = require('../lib/lectores');
 const { cachedGuardHandler, invalidateGuardCache } = require('../lib/guardResponseCache');
 
 const router = express.Router();
@@ -407,6 +407,21 @@ router.post('/api/guard/exceptional-entry', auth, requirePermission('access.exce
   }
 });
 
+/**
+ * Puertas que este usuario puede abrir por kiosk/ingest.
+ * null = cualquiera (quien ya puede abrir a mano: guardia, admin).
+ * Una estación (solo access.kiosk) opera únicamente las puertas de sus lectores.
+ */
+const resolveKioskDoorScope = async (req) => {
+  if (await userHasAnyPermission(req, ['access.manual_open'])) return null;
+  return listDoorIdsForKioskUser(resolveAuthUsername(req.user));
+};
+
+const sendKioskError = (res, err, message) => {
+  if (err?.status === 403) return res.status(403).json({ message: err.message });
+  return sendServerError(res, err, message);
+};
+
 router.post('/api/access/kiosk-scan', auth, requirePermission('access.kiosk'), async (req, res) => {
   const t0 = Date.now();
   try {
@@ -420,7 +435,8 @@ router.post('/api/access/kiosk-scan', auth, requirePermission('access.kiosk'), a
       return res.status(normalized.status).json({ message: normalized.message });
     }
 
-    const result = await processKioskScan(normalized.args);
+    const stationDoorIds = await resolveKioskDoorScope(req);
+    const result = await processKioskScan({ ...normalized.args, stationDoorIds });
 
     console.log('[kiosk-scan-http]', JSON.stringify({
       wallMs: Date.now() - t0,
@@ -435,7 +451,7 @@ router.post('/api/access/kiosk-scan', auth, requirePermission('access.kiosk'), a
       wallMs: Date.now() - t0,
       error: err.message
     }));
-    sendServerError(res, err, 'Error en control de acceso');
+    sendKioskError(res, err, 'Error en control de acceso');
   }
 });
 
@@ -451,7 +467,8 @@ router.post('/api/access/ingest', auth, requirePermission('access.kiosk'), async
       return res.status(normalized.status).json({ message: normalized.message });
     }
 
-    const result = await processKioskScan(normalized.args);
+    const stationDoorIds = await resolveKioskDoorScope(req);
+    const result = await processKioskScan({ ...normalized.args, stationDoorIds });
     console.log('[access-ingest-http]', JSON.stringify({
       wallMs: Date.now() - t0,
       authorized: result?.authorized,
@@ -472,7 +489,7 @@ router.post('/api/access/ingest', auth, requirePermission('access.kiosk'), async
       wallMs: Date.now() - t0,
       error: err.message
     }));
-    sendServerError(res, err, 'Error en ingest de acceso');
+    sendKioskError(res, err, 'Error en ingest de acceso');
   }
 });
 
