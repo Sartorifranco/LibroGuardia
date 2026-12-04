@@ -2,10 +2,18 @@
  * Verificación del mail en el autorregistro (docs/VISITAS-DISENO.md §3.0).
  * El token viaja solo en el link del mail; en users/{id} se guarda su sha256.
  * Campos en users/{id}: emailVerified, emailVerifyTokenHash, emailVerifyExpiresAtMs, emailVerifySentAtMs.
+ * Con `emailVerified: false` no se puede iniciar sesión (routes/auth.js) ni pedir accesos.
  */
 
 const crypto = require('crypto');
+const bcrypt = require('bcryptjs');
 const { db, FieldValue } = require('../firestore');
+const { validateNewPassword } = require('./changePassword');
+const {
+  nextPasswordVersion,
+  invalidatePasswordVersionCache,
+  setCachedPasswordVersion
+} = require('./passwordVersion');
 const { getNotificationsConfig } = require('./notifications/config');
 const emailChannel = require('./notifications/email');
 
@@ -63,7 +71,7 @@ const sendVerificationEmail = async ({ req, to, nombre, token }) => {
   const text = [
     saludo,
     '',
-    'Para poder invitar visitas, confirmá tu mail entrando a este link:',
+    'Para activar tu cuenta, entrá a este link: ahí confirmás tu mail y elegís tu contraseña.',
     link,
     '',
     'El link vence en 48 horas. Si no creaste una cuenta, ignorá este mensaje.'
@@ -83,28 +91,56 @@ const sendVerificationEmail = async ({ req, to, nombre, token }) => {
 
 const httpError = (status, message, code) => Object.assign(new Error(message), { status, code });
 
-/** Marca verificado el usuario del token. Token inválido, usado o vencido → error 400/410. */
-const verifyEmailToken = async (rawToken, now = Date.now()) => {
+const INVALID_LINK_MESSAGE = 'El link de confirmación no es válido o ya se usó.';
+const EXPIRED_LINK_MESSAGE = 'El link de confirmación venció. Iniciá sesión con tu mail y te mandamos uno nuevo.';
+
+/**
+ * Marca verificado el usuario del token y le pone la contraseña elegida en el link.
+ * La clave del autorregistro la eligió alguien que todavía no probó tener el mail:
+ * se reemplaza y se suben passwordVersion para cerrar sesiones previas.
+ * Token inválido, usado o vencido → error 400/410. Sin contraseña válida → 400.
+ */
+const verifyEmailToken = async (rawToken, { password, now = Date.now() } = {}) => {
   const token = String(rawToken || '').trim().toLowerCase();
   if (!TOKEN_RE.test(token)) throw httpError(400, 'El link de confirmación no es válido.', 'token_invalido');
-  const snap = await db.collection('users').where('emailVerifyTokenHash', '==', hashToken(token)).limit(1).get();
-  if (snap.empty) {
-    throw httpError(400, 'El link de confirmación no es válido o ya se usó.', 'token_invalido');
+  const tokenHash = hashToken(token);
+  const snap = await db.collection('users').where('emailVerifyTokenHash', '==', tokenHash).limit(1).get();
+  if (snap.empty) throw httpError(400, INVALID_LINK_MESSAGE, 'token_invalido');
+  const found = snap.docs[0];
+  if (!(Number((found.data() || {}).emailVerifyExpiresAtMs) > now)) {
+    throw httpError(410, EXPIRED_LINK_MESSAGE, 'token_vencido');
   }
-  const doc = snap.docs[0];
-  const data = doc.data() || {};
-  if (!(Number(data.emailVerifyExpiresAtMs) > now)) {
-    throw httpError(410, 'El link de confirmación venció. Entrá a la app y pedí uno nuevo.', 'token_vencido');
-  }
-  await doc.ref.set({
-    emailVerified: true,
-    emailVerifyTokenHash: FieldValue.delete(),
-    emailVerifyExpiresAtMs: FieldValue.delete(),
-    emailVerifySentAtMs: FieldValue.delete(),
-    emailVerifiedAt: FieldValue.serverTimestamp(),
-    updatedAt: FieldValue.serverTimestamp()
-  }, { merge: true });
-  return { userId: doc.id };
+  const username = String((found.data() || {}).username || found.id);
+  const policyError = validateNewPassword(password, { username });
+  if (policyError) throw httpError(400, policyError, 'clave_invalida');
+  const hashed = await bcrypt.hash(String(password), 10);
+
+  const passwordVersion = await db.runTransaction(async (tx) => {
+    const current = await tx.get(found.ref);
+    const data = current.exists ? (current.data() || {}) : {};
+    if (!current.exists || data.emailVerifyTokenHash !== tokenHash) {
+      throw httpError(400, INVALID_LINK_MESSAGE, 'token_invalido');
+    }
+    if (!(Number(data.emailVerifyExpiresAtMs) > now)) {
+      throw httpError(410, EXPIRED_LINK_MESSAGE, 'token_vencido');
+    }
+    const version = nextPasswordVersion(data);
+    tx.set(found.ref, {
+      password: hashed,
+      passwordVersion: version,
+      mustChangePassword: false,
+      emailVerified: true,
+      emailVerifyTokenHash: FieldValue.delete(),
+      emailVerifyExpiresAtMs: FieldValue.delete(),
+      emailVerifySentAtMs: FieldValue.delete(),
+      emailVerifiedAt: FieldValue.serverTimestamp(),
+      updatedAt: FieldValue.serverTimestamp()
+    }, { merge: true });
+    return { version, active: data.active !== false };
+  });
+  invalidatePasswordVersionCache(found.id);
+  setCachedPasswordVersion(found.id, passwordVersion.version, passwordVersion.active);
+  return { userId: found.id };
 };
 
 /** Nuevo token y reenvío (máximo uno cada 2 minutos). */
@@ -126,6 +162,22 @@ const resendVerification = async ({ req, userId, now = Date.now() }) => {
   return sendVerificationEmail({ req, to, nombre: data.nombre, token });
 };
 
+/**
+ * Al intentar entrar sin confirmar: link nuevo solo si el anterior venció.
+ * Uno vigente no se reemplaza (no se puede invalidar el link que ya está en el correo).
+ */
+const resendIfExpired = async ({ req, userId, data = {}, now = Date.now() }) => {
+  if (data.emailVerified !== false) return { sent: false, reason: 'ya_verificado' };
+  if (data.emailVerifyTokenHash && Number(data.emailVerifyExpiresAtMs) > now) {
+    return { sent: false, reason: 'vigente' };
+  }
+  try {
+    return await resendVerification({ req, userId, now });
+  } catch (err) {
+    return { sent: false, reason: err.code || 'no_enviado' };
+  }
+};
+
 module.exports = {
   VERIFY_TTL_MS,
   RESEND_MIN_MS,
@@ -135,5 +187,6 @@ module.exports = {
   verificationLink,
   sendVerificationEmail,
   verifyEmailToken,
-  resendVerification
+  resendVerification,
+  resendIfExpired
 };

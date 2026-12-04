@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link } from 'react-router-dom';
 import { AlertCircle, Eye, EyeOff, UserPlus, Moon, Sun } from 'lucide-react';
 import ToastStack from '../../components/ToastStack';
 import { useToast } from '../../context/ToastContext';
@@ -8,8 +8,7 @@ import { apiFetch } from '../../services/api';
 import brand from '../../config/brand';
 
 function EmpleadoRegistroPage() {
-  const navigate = useNavigate();
-  const { error, successMessage, showError, showSuccess, clearMessages, setError, setSuccessMessage } = useToast();
+  const { error, successMessage, showError, clearMessages, setError, setSuccessMessage } = useToast();
   const { toggleTheme, isDark } = useTheme();
   const [email, setEmail] = useState('');
   const [nombre, setNombre] = useState('');
@@ -34,12 +33,7 @@ function EmpleadoRegistroPage() {
           password
         }
       });
-      if (result?.user?.verificationSent === false) {
-        showSuccess(result.message || 'Cuenta creada. Ya podés iniciar sesión.');
-        setTimeout(() => navigate('/empleado/login', { replace: true }), 600);
-        return;
-      }
-      setDone({ email: emailNorm });
+      setDone({ email: emailNorm, sent: result?.user?.verificationSent !== false, message: result?.message });
     } catch (err) {
       showError(err.message || 'No se pudo completar el registro');
     } finally {
@@ -73,21 +67,31 @@ function EmpleadoRegistroPage() {
           </div>
         </div>
 
-        {done ? (
+        {done && !done.sent && (
+          <div role="status">
+            <p className="auth-help-text">
+              {done.message || 'Cuenta creada, pero no pudimos mandarte el mail de confirmación. Pedile a un administrador que confirme tu cuenta y te dé una contraseña.'}
+            </p>
+            <Link to="/empleado/login" className="btn btn-secondary w-full">Ir a iniciar sesión</Link>
+          </div>
+        )}
+        {done && done.sent && (
           <div role="status">
             <p className="auth-help-text">
               Te mandamos un mail a <strong>{done.email}</strong> para confirmar tu cuenta.
             </p>
             <p className="auth-help-text">
-              Abrí el link del mail (revisá también la carpeta de spam). Hasta confirmarlo no vas a poder invitar visitas.
+              Abrí el link del mail (revisá también la carpeta de spam): ahí confirmás tu mail y elegís tu contraseña.
+              Hasta confirmarlo no vas a poder iniciar sesión.
             </p>
             <Link to="/empleado/login" className="btn btn-primary w-full">Ir a iniciar sesión</Link>
           </div>
-        ) : (
+        )}
+        {!done && (
         <>
         <p className="auth-help-text">
           Usá el email corporativo de tu empresa (el dominio tiene que estar habilitado por administración).
-          Después iniciá sesión para cargar visitas / personas autorizadas a ingresar.
+          Te llega un mail para confirmar la cuenta; después iniciá sesión para cargar visitas / personas autorizadas a ingresar.
         </p>
         <div className="empleado-callout" role="note">
           <p>Solo se aceptan mails <strong>@bacarsa.com.ar</strong> para invitar visitas.</p>

@@ -337,6 +337,12 @@ router.put('/api/admin/users/:id', auth, requirePermission('users.edit'), async 
       updates.empresaId = empresaId || null;
     }
     if (req.body.emailVerified === true) {
+      // La clave del autorregistro la eligió alguien sin probar el mail: confirmar exige una nueva.
+      if (userToUpdate.emailVerified === false && !password) {
+        return res.status(400).json({
+          message: 'Para confirmar el mail cargá también una contraseña nueva; la persona la cambia al entrar.'
+        });
+      }
       updates.emailVerified = true;
       updates.emailVerifyTokenHash = FieldValue.delete();
       updates.emailVerifyExpiresAtMs = FieldValue.delete();

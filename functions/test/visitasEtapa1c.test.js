@@ -288,13 +288,18 @@ describe('rutas: dominio del anfitrión, verificación del mail y duración', ()
 
   it('verificar: token válido confirma el mail; reutilizado falla', async () => {
     const { token, fields } = emailVerification.newVerification();
-    mem.setDoc('users', 'v1@bacarsa.com.ar', { username: 'v1@bacarsa.com.ar', email: 'v1@bacarsa.com.ar', role: 'empleado-visitas', ...fields });
-    const ok = await srv.request('POST', '/api/public/empleado/verificar', { body: { token } });
+    mem.setDoc('users', 'v1@bacarsa.com.ar', { username: 'v1@bacarsa.com.ar', email: 'v1@bacarsa.com.ar', role: 'empleado-visitas', passwordVersion: 1, ...fields });
+    const sinClave = await srv.request('POST', '/api/public/empleado/verificar', { body: { token } });
+    assert.equal(sinClave.status, 400);
+    assert.equal(mem.getDoc('users', 'v1@bacarsa.com.ar').emailVerified, false);
+    const ok = await srv.request('POST', '/api/public/empleado/verificar', { body: { token, password: 'placeholder-nueva' } });
     assert.equal(ok.status, 200, ok.text);
     const stored = mem.getDoc('users', 'v1@bacarsa.com.ar');
     assert.equal(stored.emailVerified, true);
+    assert.equal(stored.passwordVersion, 2);
+    assert.ok(stored.password);
     assert.ok(!stored.emailVerifyTokenHash);
-    const again = await srv.request('POST', '/api/public/empleado/verificar', { body: { token } });
+    const again = await srv.request('POST', '/api/public/empleado/verificar', { body: { token, password: 'placeholder-nueva' } });
     assert.equal(again.status, 400);
     const garbage = await srv.request('POST', '/api/public/empleado/verificar', { body: { token: 'x' } });
     assert.equal(garbage.status, 400);

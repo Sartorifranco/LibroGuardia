@@ -24,7 +24,7 @@ const { resolveApiBaseUrl } = require('../lib/lectores');
 const { seedInitialUsers, isBootstrapCompleted, INITIAL_USERS } = require('../seedUsers');
 const { changeOwnPassword } = require('../lib/changePassword');
 const { selfRegisterEmployee } = require('../lib/selfRegister');
-const { verifyEmailToken, resendVerification } = require('../lib/emailVerification');
+const { verifyEmailToken, resendVerification, resendIfExpired } = require('../lib/emailVerification');
 const {
   getPasswordVersion,
   cacheUserAuthState
@@ -119,8 +119,8 @@ router.post('/api/auth/self-register', async (req, res) => {
     });
     res.status(201).json({
       message: user.verificationSent
-        ? 'Cuenta creada. Te mandamos un mail para confirmar tu dirección: hasta confirmarla no vas a poder invitar visitas.'
-        : 'Cuenta creada. Ya podés iniciar sesión. Para invitar visitas, un administrador tiene que confirmar tu mail.',
+        ? 'Cuenta creada. Te mandamos un mail: abrí el link para confirmar tu dirección y elegir tu contraseña. Hasta entonces no vas a poder entrar.'
+        : 'Cuenta creada, pero no pudimos mandarte el mail de confirmación. Pedile a un administrador que confirme tu cuenta y te dé una contraseña.',
       user
     });
   } catch (err) {
@@ -155,8 +155,8 @@ router.post('/api/public/empleado/verificar', async (req, res) => {
     return res.status(429).json({ message: 'Demasiados intentos. Esperá unos minutos y probá de nuevo.' });
   }
   try {
-    await verifyEmailToken(req.body?.token);
-    return res.json({ message: 'Listo, tu mail quedó confirmado. Ya podés invitar visitas.' });
+    await verifyEmailToken(req.body?.token, { password: req.body?.password });
+    return res.json({ message: 'Listo, tu mail quedó confirmado. Ya podés iniciar sesión con la contraseña nueva.' });
   } catch (err) {
     if ((Number(err.status) || 500) >= 500) {
       return sendServerError(res, err, 'Error al confirmar el mail', 'public/empleado/verificar');
@@ -242,6 +242,17 @@ router.post('/api/auth/login', async (req, res) => {
         });
       }
       return res.status(400).json({ message: 'Credenciales inválidas' });
+    }
+
+    // Autorregistro sin confirmar: la clave la eligió quien todavía no probó tener el mail.
+    if (user.emailVerified === false) {
+      const mail = await resendIfExpired({ req, userId: snap.id, data: user });
+      return res.status(403).json({
+        code: 'email_no_verificado',
+        message: mail.sent
+          ? 'Tu mail todavía no está confirmado. Te mandamos un link nuevo: abrilo para confirmar y elegir tu contraseña.'
+          : 'Tu mail todavía no está confirmado. Abrí el link que te mandamos por mail para confirmar y elegir tu contraseña.'
+      });
     }
 
     await clearLoginFailures(db, { username, ip: clientIp, technical });
