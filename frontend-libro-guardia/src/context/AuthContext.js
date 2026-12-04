@@ -50,6 +50,7 @@ export function AuthProvider({ children }) {
       method: 'POST',
       token: null,
       skipSessionExpiry: true,
+      allowForbidden: true,
       body: {
         username: String(username || '').trim().toLowerCase(),
         password

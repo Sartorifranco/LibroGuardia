@@ -109,7 +109,11 @@ function publishIngested(hub, res, events) {
   }
 }
 
-function attachSse(req, res, hub, extraHeaders) {
+/**
+ * @param {() => boolean} [stillAuthorized] se reevalúa en cada ping y con cada config nueva;
+ *   si da false se corta el stream (sesión vencida, cuenta deshabilitada o con cambio de clave pendiente).
+ */
+function attachSse(req, res, hub, extraHeaders, stillAuthorized) {
   res.writeHead(200, {
     'content-type': 'text/event-stream; charset=utf-8',
     'cache-control': 'no-store',
@@ -118,8 +122,18 @@ function attachSse(req, res, hub, extraHeaders) {
     ...extraHeaders
   });
   safeWrite(res, ': ping\n\n');
+  const authorized = () => {
+    if (typeof stillAuthorized !== 'function') return true;
+    let ok = false;
+    try { ok = stillAuthorized() === true; } catch (_) { ok = false; }
+    if (!ok) {
+      cleanup();
+      try { res.end(); } catch (_) { /* ya cerrado */ }
+    }
+    return ok;
+  };
   const onIngested = (events) => publishIngested(hub, res, events);
-  const onConfig = (data) => sendEvent(res, 'config', data);
+  const onConfig = (data) => { if (authorized()) sendEvent(res, 'config', data); };
   const onRuntime = (data) => sendEvent(res, 'runtime', data);
   const onAlarm = (data) => sendEvent(res, 'alarm', data);
   hub.bus.on('ingested', onIngested);
@@ -127,6 +141,7 @@ function attachSse(req, res, hub, extraHeaders) {
   hub.bus.on('runtime', onRuntime);
   hub.bus.on('alarm', onAlarm);
   const ping = setInterval(() => {
+    if (!authorized()) return;
     if (!safeWrite(res, ': ping\n\n')) cleanup();
   }, PING_MS);
   if (ping.unref) ping.unref();
