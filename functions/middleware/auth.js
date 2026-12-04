@@ -97,7 +97,16 @@ const userToJSON = (doc, permissions = null) => {
   };
 };
 
-const auth = async (req, res, next) => {
+/**
+ * Alcance del token que entrega el login a una cuenta con mustChangePassword:
+ * solo sirve para ver el propio usuario y cambiar la contraseña.
+ */
+const PASSWORD_CHANGE_SCOPE = 'password_change';
+const PASSWORD_CHANGE_TOKEN_TTL = '15m';
+const PASSWORD_CHANGE_REQUIRED_MESSAGE =
+  'Antes de seguir tenés que cambiar tu contraseña.';
+
+const authenticate = ({ allowPasswordChange = false } = {}) => async (req, res, next) => {
   const token = req.header('Authorization')?.replace('Bearer ', '');
   if (!token) {
     return res.status(401).json({ message: 'No token, autorización denegada' });
@@ -110,19 +119,32 @@ const auth = async (req, res, next) => {
     return res.status(500).json({ message: 'Error de configuración del servidor' });
   }
 
+  let payload;
   try {
-    const payload = verifyAuthToken(token, secret);
+    payload = verifyAuthToken(token, secret);
     // Rechaza tokens viejos (passwordVersion) y usuarios desactivados (todos los roles).
     await assertTokenPasswordVersion(db, payload);
-    req.user = payload;
-    next();
   } catch (err) {
     const message = err.status === 401 && err.message
       ? err.message
       : 'Token no válido';
-    res.status(401).json({ message, ...(err.code === 'USER_INACTIVE' ? { code: err.code } : {}) });
+    return res.status(401).json({ message, ...(err.code === 'USER_INACTIVE' ? { code: err.code } : {}) });
   }
+
+  if (payload.scope !== undefined && !(allowPasswordChange && payload.scope === PASSWORD_CHANGE_SCOPE)) {
+    return res.status(403).json({
+      message: PASSWORD_CHANGE_REQUIRED_MESSAGE,
+      code: 'PASSWORD_CHANGE_REQUIRED'
+    });
+  }
+  req.user = payload;
+  return next();
 };
+
+const auth = authenticate();
+
+/** Como `auth`, pero también acepta el token de solo cambio de contraseña. */
+const authPasswordChange = authenticate({ allowPasswordChange: true });
 
 const authorize = (roles = []) => {
   if (typeof roles === 'string') roles = [roles];
@@ -221,6 +243,8 @@ module.exports = {
   JWT_ALGORITHM,
   MIN_JWT_SECRET_LENGTH,
   GENERIC_SERVER_ERROR,
+  PASSWORD_CHANGE_SCOPE,
+  PASSWORD_CHANGE_TOKEN_TTL,
   getJwtSecret,
   signAuthToken,
   verifyAuthToken,
@@ -230,6 +254,7 @@ module.exports = {
   getUserPermissions,
   userToJSON,
   auth,
+  authPasswordChange,
   authorize,
   requirePermission,
   requireAnyPermission,

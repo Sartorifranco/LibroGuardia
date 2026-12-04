@@ -21,7 +21,12 @@ const {
 } = require('../lib/loginRateLimit');
 const { exchangePairingCode } = require('../lib/lectorPairing');
 const { resolveApiBaseUrl } = require('../lib/lectores');
-const { seedInitialUsers, isBootstrapCompleted, INITIAL_USERS } = require('../seedUsers');
+const {
+  seedInitialUsers,
+  isBootstrapCompleted,
+  INITIAL_USERS,
+  TEST_USERS
+} = require('../seedUsers');
 const { changeOwnPassword } = require('../lib/changePassword');
 const { selfRegisterEmployee } = require('../lib/selfRegister');
 const { verifyEmailToken, resendVerification } = require('../lib/emailVerification');
@@ -31,10 +36,13 @@ const {
 } = require('../lib/passwordVersion');
 const {
   auth,
+  authPasswordChange,
   signAuthToken,
   sendServerError,
   getUserPermissions,
-  userToJSON
+  userToJSON,
+  PASSWORD_CHANGE_SCOPE,
+  PASSWORD_CHANGE_TOKEN_TTL
 } = require('../middleware/auth');
 
 const router = express.Router();
@@ -79,24 +87,32 @@ router.post('/api/setup/initial-users', async (req, res) => {
       });
     }
 
-    const results = await seedInitialUsers();
+    const includeTestUsers = req.body?.includeTestUsers === true;
+    const results = await seedInitialUsers({ includeTestUsers });
 
-    // Nunca se devuelven contraseñas: los usuarios nuevos quedan con mustChangePassword.
+    // La contraseña inicial de cada usuario creado se muestra solo en esta respuesta
+    // (no queda guardada en claro) y solo sirve para elegir una nueva.
+    res.set('Cache-Control', 'no-store');
     res.json({
       message: force ? 'Usuarios iniciales faltantes creados' : 'Usuarios iniciales cargados',
-      results: results.map(({ username, role, created }) => ({ username, role, created })),
+      results: results.map(({ username, role, created, initialPassword }) => ({
+        username,
+        role,
+        created,
+        ...(created ? { initialPassword } : {})
+      })),
       admins: INITIAL_USERS
         .filter((user) => user.role === 'admin')
         .map(({ username, role }) => ({ username, role })),
-      testUsers: INITIAL_USERS
-        .filter((user) => user.username.startsWith('prueba.'))
-        .map(({ username, role, label }) => ({
+      testUsers: includeTestUsers
+        ? TEST_USERS.map(({ username, role, label }) => ({
           username,
           role,
           label,
           created: results.find((r) => r.username === username)?.created === true
-        })),
-      note: 'Los usuarios creados deben cambiar la contraseña en el primer ingreso.'
+        }))
+        : [],
+      note: 'Anotá ahora la contraseña inicial de cada usuario creado: no se vuelve a mostrar. Solo sirve para entrar a elegir una contraseña nueva.'
     });
   } catch (err) {
     sendServerError(res, err, 'Error en bootstrap de usuarios', 'setup/initial-users');
@@ -259,6 +275,9 @@ router.post('/api/auth/login', async (req, res) => {
     const permissions = await getUserPermissions(user);
     const roleMeta = await getRoleById(user.role);
     const passwordVersion = getPasswordVersion(user);
+    // Con mustChangePassword el token solo sirve para /auth/me y /auth/change-password.
+    // Al cambiar la clave sube passwordVersion y este token deja de valer.
+    const mustChangePassword = user.mustChangePassword === true;
     const token = signAuthToken(
       {
         id: snap.id,
@@ -267,9 +286,10 @@ router.post('/api/auth/login', async (req, res) => {
         username: user.username || snap.id,
         role: user.role,
         permissions,
-        passwordVersion
+        passwordVersion,
+        ...(mustChangePassword ? { scope: PASSWORD_CHANGE_SCOPE } : {})
       },
-      { expiresIn: '8h' }
+      { expiresIn: mustChangePassword ? PASSWORD_CHANGE_TOKEN_TTL : '8h' }
     );
     cacheUserAuthState(snap.id, user);
     res.json({
@@ -281,7 +301,7 @@ router.post('/api/auth/login', async (req, res) => {
         roleLabel: roleMeta?.label || user.role,
         dashboardProfile: roleMeta?.dashboardProfile || user.role,
         active: user.active !== false,
-        mustChangePassword: user.mustChangePassword === true,
+        mustChangePassword,
         permissions,
         customPermissions: user.permissions || [],
         empresaId: user.empresaId || null,
@@ -338,7 +358,7 @@ router.post('/api/auth/pairing-exchange', async (req, res) => {
   }
 });
 
-router.post('/api/auth/change-password', auth, async (req, res) => {
+router.post('/api/auth/change-password', authPasswordChange, async (req, res) => {
   try {
     const { currentPassword, newPassword } = req.body || {};
     const result = await changeOwnPassword({
@@ -348,8 +368,24 @@ router.post('/api/auth/change-password', auth, async (req, res) => {
       currentPassword,
       newPassword
     });
+    // El token anterior quedó viejo (passwordVersion): se entrega uno nuevo completo.
+    const permissions = await getUserPermissions({
+      role: result.role,
+      permissions: result.customPermissions
+    });
+    const token = signAuthToken(
+      {
+        id: result.id,
+        username: result.username,
+        role: result.role,
+        permissions,
+        passwordVersion: result.passwordVersion
+      },
+      { expiresIn: '8h' }
+    );
     res.json({
       message: 'Contraseña actualizada correctamente',
+      token,
       user: {
         id: result.id,
         username: result.username,
@@ -367,7 +403,7 @@ router.post('/api/auth/change-password', auth, async (req, res) => {
   }
 });
 
-router.get('/api/auth/me', auth, async (req, res) => {
+router.get('/api/auth/me', authPasswordChange, async (req, res) => {
   try {
     const snap = await db.collection('users').doc(req.user.id).get();
     if (!snap.exists) {

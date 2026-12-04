@@ -234,30 +234,35 @@ describe('POST /api/setup/initial-users', () => {
     assert.equal(res.status, 403);
   });
 
-  it('nunca devuelve contraseñas, no resetea existentes y crea faltantes con mustChangePassword', async () => {
+  it('genera una contraseña inicial por usuario creado, no resetea existentes y no crea cuentas de prueba', async () => {
     process.env.SETUP_KEY = SETUP_KEY;
     const res = await srv.request('POST', '/api/setup/initial-users', {
       headers: { 'x-setup-key': SETUP_KEY },
       body: { force: true }
     });
     assert.equal(res.status, 200);
-    assert.doesNotMatch(res.text, /password"\s*:/i);
-    const { INITIAL_USERS } = require('../seedUsers');
-    INITIAL_USERS.forEach((u) => {
-      assert.equal(res.text.includes(u.password), false, 'no debe filtrar contraseñas por defecto');
+    const { INITIAL_USERS, TEST_USERS } = require('../seedUsers');
+    [...INITIAL_USERS, ...TEST_USERS].forEach((u) => {
+      assert.equal(Object.prototype.hasOwnProperty.call(u, 'password'), false, 'el seed no trae contraseñas');
     });
 
     const existing = mem.getDoc('users', 'admin@bacarsa.com.ar');
     assert.equal(existing.password, 'HASH-EXISTENTE', 'force no resetea contraseña existente');
     assert.equal(existing.passwordVersion, 3);
-
-    const created = mem.getDoc('users', 'prueba.guardia');
-    assert.ok(created, 'crea usuario faltante');
-    assert.equal(created.mustChangePassword, true);
-    assert.ok(await bcrypt.compare('Guardia123', created.password));
-
     const adminResult = res.body.results.find((r) => r.username === 'admin@bacarsa.com.ar');
     assert.equal(adminResult.created, false);
+    assert.equal('initialPassword' in adminResult, false, 'no hay contraseña para un usuario existente');
+
+    const createdResult = res.body.results.find((r) => r.username === 'sistemas.ti@bacarsa.com.ar');
+    assert.equal(createdResult.created, true);
+    assert.ok(createdResult.initialPassword.length >= 16);
+    const created = mem.getDoc('users', 'sistemas.ti@bacarsa.com.ar');
+    assert.equal(created.mustChangePassword, true);
+    assert.ok(await bcrypt.compare(createdResult.initialPassword, created.password));
+    assert.equal(res.text.includes(created.password), false, 'no devuelve el hash');
+
+    assert.equal(mem.hasDoc('users', 'prueba.guardia'), false, 'sin includeTestUsers no hay cuentas de prueba');
+    assert.deepEqual(res.body.testUsers, []);
 
     // Sin force, ya ejecutado → 403
     const again = await srv.request('POST', '/api/setup/initial-users', {

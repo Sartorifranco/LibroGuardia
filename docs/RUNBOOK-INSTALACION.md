@@ -100,6 +100,8 @@ Opción A — HTTP (una vez, con `SETUP_KEY`):
 
 `POST /api/setup/initial-users` con header `x-setup-key` o body `setupKey`.
 
+La respuesta trae, para cada usuario creado, una contraseña inicial al azar (`initialPassword`). Se muestra **una sola vez**: anotala en ese momento. Con esa contraseña solo se puede entrar a elegir una nueva; hasta cambiarla, la cuenta no ve ni hace nada más. Las cuentas de prueba (`prueba.*`) solo se crean si se manda `includeTestUsers: true`; no hace falta en producción.
+
 Opción B — script local (hace falta `functions/serviceAccountKey.json` del **cliente**):
 
 ```powershell

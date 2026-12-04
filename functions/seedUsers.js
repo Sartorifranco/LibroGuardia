@@ -1,3 +1,4 @@
+const crypto = require('crypto');
 const bcrypt = require('bcryptjs');
 const { db, FieldValue } = require('./firestore');
 const { seedSystemRoles } = require('./roles');
@@ -5,31 +6,30 @@ const { seedSystemRoles } = require('./roles');
 const INITIAL_USERS = [
   {
     username: 'sistemas.ti@bacarsa.com.ar',
-    password: '123456',
     role: 'admin',
     label: 'Admin Sistemas TI'
   },
   {
     username: 'admin@bacarsa.com.ar',
-    password: '123456',
     role: 'admin',
     label: 'Admin Bacar'
-  },
+  }
+];
+
+/** Cuentas del banco de pruebas: solo se crean si se piden explícitamente. */
+const TEST_USERS = [
   {
     username: 'prueba.monitoreo',
-    password: 'Monitoreo123',
     role: 'monitoreo',
     label: 'Prueba Monitoreo'
   },
   {
     username: 'prueba.guardia',
-    password: 'Guardia123',
     role: 'guardia',
     label: 'Prueba Guardia'
   },
   {
     username: 'prueba.supervisor',
-    password: 'Supervisor123',
     role: 'supervisor',
     label: 'Prueba Supervisor'
   }
@@ -37,12 +37,15 @@ const INITIAL_USERS = [
 
 const normalizeUsername = (value = '') => String(value).trim().toLowerCase();
 
+/** Contraseña de un solo uso, distinta por cuenta y por instalación. */
+const generateInitialPassword = () => crypto.randomBytes(18).toString('base64url');
+
 /**
  * Crea el usuario solo si no existe. Nunca resetea la contraseña (ni el rol)
  * de un usuario existente: re-ejecutar el bootstrap no debe permitir tomar
- * cuentas con contraseñas conocidas.
- * Los usuarios creados acá usan contraseñas por defecto conocidas → quedan con
- * mustChangePassword para forzar el cambio en el primer login.
+ * cuentas existentes.
+ * La contraseña inicial se genera al azar, se devuelve una sola vez y la cuenta
+ * queda con mustChangePassword: hasta cambiarla, el login solo sirve para eso.
  */
 const createUserIfMissing = async (user) => {
   const username = normalizeUsername(user.username);
@@ -51,7 +54,8 @@ const createUserIfMissing = async (user) => {
   if (existing.exists) {
     return { username, role: existing.data()?.role || user.role, created: false };
   }
-  const passwordHash = await bcrypt.hash(user.password, 10);
+  const initialPassword = generateInitialPassword();
+  const passwordHash = await bcrypt.hash(initialPassword, 10);
   await ref.set({
     username,
     password: passwordHash,
@@ -63,13 +67,14 @@ const createUserIfMissing = async (user) => {
     updatedAt: FieldValue.serverTimestamp(),
     createdAt: FieldValue.serverTimestamp()
   });
-  return { username, role: user.role, created: true };
+  return { username, role: user.role, created: true, initialPassword };
 };
 
-const seedInitialUsers = async () => {
+const seedInitialUsers = async ({ includeTestUsers = false } = {}) => {
   await seedSystemRoles();
+  const users = includeTestUsers ? [...INITIAL_USERS, ...TEST_USERS] : INITIAL_USERS;
   const results = [];
-  for (const user of INITIAL_USERS) {
+  for (const user of users) {
     results.push(await createUserIfMissing(user));
   }
   await db.collection('settings').doc('bootstrap').set({
@@ -87,6 +92,7 @@ const isBootstrapCompleted = async () => {
 
 module.exports = {
   INITIAL_USERS,
+  TEST_USERS,
   seedInitialUsers,
   isBootstrapCompleted
 };
