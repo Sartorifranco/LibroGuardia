@@ -164,9 +164,11 @@ async function requestApi(path, options = {}) {
     // Solo 401 cierra la sesión. 403 es falta de permiso, aunque no venga allowForbidden.
     if (status === 401 && !skipExpiry) {
       triggerSessionExpired();
-      // Cuenta deshabilitada: mostrar el motivo real, no "sesión expirada".
+      // Cuenta deshabilitada o cambio de clave pendiente: mostrar el motivo real, no "sesión expirada".
       const err = new Error(
-        data?.code === 'USER_INACTIVE' && data?.message ? data.message : SESSION_EXPIRED_MESSAGE
+        (data?.code === 'USER_INACTIVE' || data?.code === 'MUST_CHANGE_PASSWORD') && data?.message
+          ? data.message
+          : SESSION_EXPIRED_MESSAGE
       );
       err.status = status;
       err.isSessionExpired = true;
