@@ -50,6 +50,8 @@ export function AuthProvider({ children }) {
       method: 'POST',
       token: null,
       skipSessionExpiry: true,
+      // 403 trae el motivo (cuenta deshabilitada o mail sin confirmar).
+      allowForbidden: true,
       body: {
         username: String(username || '').trim().toLowerCase(),
         password
