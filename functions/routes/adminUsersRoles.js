@@ -7,6 +7,7 @@ const {
   getRoleById,
   createRole,
   updateRole,
+  setRolePermissionsMatrix,
   deleteRole,
   listValidRoleIds,
   getRoleTemplatesFromFirestore,
@@ -28,12 +29,15 @@ const {
   auth,
   requirePermission,
   requireAnyPermission,
-  sendServerError
+  sendServerError,
+  sendRouteError
 } = require('../middleware/auth');
 const { clearLoginFailures, isTechnicalAccount } = require('../lib/loginRateLimit');
 const { validateNewPassword } = require('../lib/changePassword');
 
 const router = express.Router();
+
+const roleActor = (req) => ({ id: req.user.id, role: req.user.role });
 
 router.get('/api/admin/permissions/roles', auth, requirePermission('settings.permissions'), async (_req, res) => {
   try {
@@ -62,20 +66,7 @@ router.put('/api/admin/permissions/roles', auth, requirePermission('settings.per
     }
 
     const beforeTemplates = await getRoleTemplatesFromFirestore();
-    const sanitized = {};
-    const batch = db.batch();
-    Object.entries(roles).forEach(([roleId, permissions]) => {
-      if (!Array.isArray(permissions)) return;
-      sanitized[roleId] = permissions.filter((perm) => PERMISSION_KEYS.includes(perm));
-      const ref = db.collection('roles').doc(roleId);
-      batch.set(ref, {
-        permissions: sanitized[roleId],
-        updatedAt: FieldValue.serverTimestamp()
-      }, { merge: true });
-    });
-
-    await batch.commit();
-    await db.collection('settings').doc('rolePermissions').set(sanitized, { merge: true });
+    const sanitized = await setRolePermissionsMatrix(roles, { actor: roleActor(req) });
     logAdminAction({
       req,
       action: 'permissions.change',
@@ -86,7 +77,7 @@ router.put('/api/admin/permissions/roles', auth, requirePermission('settings.per
     }).catch((err) => console.error('auditLog permissions.change:', err.message));
     res.json({ message: 'Permisos por rol actualizados', roles: sanitized });
   } catch (err) {
-    sendServerError(res, err, 'Error al actualizar permisos por rol');
+    sendRouteError(res, err, 'Error al actualizar permisos por rol');
   }
 });
 
@@ -103,7 +94,7 @@ router.get('/api/admin/roles', auth, requireAnyPermission(['roles.view', 'roles.
 
 router.post('/api/admin/roles', auth, requirePermission('roles.manage'), async (req, res) => {
   try {
-    const role = await createRole(req.body || {});
+    const role = await createRole(req.body || {}, { actor: roleActor(req) });
     logAdminAction({
       req,
       action: 'role.create',
@@ -114,14 +105,14 @@ router.post('/api/admin/roles', auth, requirePermission('roles.manage'), async (
     }).catch((err) => console.error('auditLog role.create:', err.message));
     res.status(201).json({ message: 'Rol creado exitosamente', role });
   } catch (err) {
-    res.status(400).json({ message: err.message || 'Error al crear rol' });
+    res.status(err.status || 400).json({ message: err.message || 'Error al crear rol' });
   }
 });
 
 router.put('/api/admin/roles/:id', auth, requirePermission('roles.manage'), async (req, res) => {
   try {
     const before = await getRoleById(req.params.id);
-    const role = await updateRole(req.params.id, req.body || {});
+    const role = await updateRole(req.params.id, req.body || {}, { actor: roleActor(req) });
     logAdminAction({
       req,
       action: 'role.update',
@@ -132,7 +123,7 @@ router.put('/api/admin/roles/:id', auth, requirePermission('roles.manage'), asyn
     }).catch((err) => console.error('auditLog role.update:', err.message));
     res.json({ message: 'Rol actualizado', role });
   } catch (err) {
-    res.status(400).json({ message: err.message || 'Error al actualizar rol' });
+    res.status(err.status || 400).json({ message: err.message || 'Error al actualizar rol' });
   }
 });
 
