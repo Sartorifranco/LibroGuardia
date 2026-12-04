@@ -6,13 +6,15 @@ const {
 } = require('../lib/guardLocalStations');
 
 describe('guardLocalStations', () => {
-  it('toEstacionMeta exige IP + secreto y estación activa', () => {
-    assert.equal(toEstacionMeta('e1', {
+  it('toEstacionMeta exige IP + secreto y estación activa, sin devolver el secreto', () => {
+    const meta = toEstacionMeta('e1', {
       nombre: 'A',
       direccionRedLocal: '192.168.1.50',
       secretoLocal: 'sec',
       activa: true
-    }).direccionRedLocal, '192.168.1.50');
+    });
+    assert.equal(meta.direccionRedLocal, '192.168.1.50');
+    assert.equal('secretoLocal' in meta, false);
 
     assert.equal(toEstacionMeta('e1', {
       direccionRedLocal: '192.168.1.50',
@@ -82,7 +84,8 @@ describe('guardLocalStations', () => {
       ]);
       assert.equal(doors[0].relayMode, 'local');
       assert.equal(doors[0].localStation.direccionRedLocal, '192.168.1.50');
-      assert.equal(doors[0].localStation.secretoLocal, 'sec-abc');
+      assert.equal('secretoLocal' in doors[0].localStation, false);
+      assert.equal(JSON.stringify(doors).includes('sec-abc'), false);
       assert.equal(doors[1].localStation, null);
       assert.equal(doors[1].relayMode, 'cloud');
     } finally {

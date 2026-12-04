@@ -2,9 +2,9 @@
  * Resuelve, para el panel del guardia, la estación LAN asociada a cada puerta
  * (vía lectores.estacionId → estaciones).
  *
- * El secreto local se entrega SOLO a quien ya tiene access.manual_open:
- * es el mismo nivel de confianza que el botón “Abrir” (presencia física en
- * planta + JWT). El servidor HTTP de la estación no está expuesto a internet.
+ * Nunca incluye el secreto local: con él se dispara el relé directo en la
+ * estación, sin estanco, sin permiso de forzar y sin registro. La apertura
+ * manual va siempre por POST /guard/open-door (nube o cola local).
  */
 
 const { db } = require('../firestore');
@@ -24,14 +24,13 @@ const toEstacionMeta = (id, data = {}) => {
   if (!data.activa && data.activa !== undefined) return null;
   const direccionRedLocal = String(data.direccionRedLocal || '').trim();
   const puertoServidorLocal = Number(data.puertoServidorLocal) || 8787;
-  const secretoLocal = String(data.secretoLocal || '').trim();
-  if (!direccionRedLocal || !secretoLocal) return null;
+  const tieneServidorLocal = Boolean(String(data.secretoLocal || '').trim());
+  if (!direccionRedLocal || !tieneServidorLocal) return null;
   return {
     estacionId: id,
     nombre: data.nombre || '',
     direccionRedLocal,
-    puertoServidorLocal,
-    secretoLocal
+    puertoServidorLocal
   };
 };
 
