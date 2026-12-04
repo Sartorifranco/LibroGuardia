@@ -27,7 +27,7 @@ Errores: `{message, code?}`, textos en español simple. CORS solo si el `Origin`
 
 ## Auth
 
-Los operadores salen del chunk `operators` (tabla `operators`: usuario, hash bcrypt, `passwordVersion`, permisos, puestos). `role`, `nombre`, `mustChangePassword` y `active` se leen del cuerpo del chunk si está guardado. Quien no está en la tabla no entra. `active: false` en el chunk rechaza el login.
+Los operadores salen del chunk `operators` (tabla `operators`: usuario, hash bcrypt, `passwordVersion`, permisos, puestos). `role`, `nombre`, `mustChangePassword` y `active` se leen del cuerpo del chunk si está guardado. Quien no está en la tabla no entra. `active: false` en el chunk rechaza el login. Con `mustChangePassword` el login entrega token, pero el resto de las rutas (salvo `change-password`) responde 403 `MUST_CHANGE_PASSWORD`.
 
 El JWT es HS256, 8 horas, clave aleatoria en `meta.hub_lan_jwt_secret` (se crea la primera vez). No es el `JWT_SECRET` de la nube. El token lleva `passwordVersion`: si el chunk lo cambia, `/api/auth/me` y el resto responden 401.
 

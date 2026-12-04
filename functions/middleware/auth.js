@@ -9,8 +9,9 @@ const { resolvePermissions } = require('../permissions');
 const { getRoleTemplatesFromFirestore } = require('../roles');
 const {
   USER_INACTIVE_MESSAGE,
+  MUST_CHANGE_PASSWORD_MESSAGE,
   isUserActive,
-  assertTokenPasswordVersion,
+  resolveTokenAuthState,
   cacheUserAuthState
 } = require('../lib/passwordVersion');
 
@@ -97,7 +98,11 @@ const userToJSON = (doc, permissions = null) => {
   };
 };
 
-const auth = async (req, res, next) => {
+/**
+ * Con mustChangePassword la sesión solo sirve para cambiar la contraseña:
+ * el resto de las rutas responde 403 MUST_CHANGE_PASSWORD (todos los roles).
+ */
+const createAuth = ({ allowMustChangePassword = false } = {}) => async (req, res, next) => {
   const token = req.header('Authorization')?.replace('Bearer ', '');
   if (!token) {
     return res.status(401).json({ message: 'No token, autorización denegada' });
@@ -110,19 +115,27 @@ const auth = async (req, res, next) => {
     return res.status(500).json({ message: 'Error de configuración del servidor' });
   }
 
+  let payload;
+  let state;
   try {
-    const payload = verifyAuthToken(token, secret);
+    payload = verifyAuthToken(token, secret);
     // Rechaza tokens viejos (passwordVersion) y usuarios desactivados (todos los roles).
-    await assertTokenPasswordVersion(db, payload);
-    req.user = payload;
-    next();
+    state = await resolveTokenAuthState(db, payload);
   } catch (err) {
     const message = err.status === 401 && err.message
       ? err.message
       : 'Token no válido';
-    res.status(401).json({ message, ...(err.code === 'USER_INACTIVE' ? { code: err.code } : {}) });
+    return res.status(401).json({ message, ...(err.code === 'USER_INACTIVE' ? { code: err.code } : {}) });
   }
+  if (state.mustChangePassword !== false && !allowMustChangePassword) {
+    return res.status(403).json({ message: MUST_CHANGE_PASSWORD_MESSAGE, code: 'MUST_CHANGE_PASSWORD' });
+  }
+  req.user = payload;
+  return next();
 };
+
+const auth = createAuth();
+const authAllowingPasswordChange = createAuth({ allowMustChangePassword: true });
 
 const authorize = (roles = []) => {
   if (typeof roles === 'string') roles = [roles];
@@ -230,6 +243,7 @@ module.exports = {
   getUserPermissions,
   userToJSON,
   auth,
+  authAllowingPasswordChange,
   authorize,
   requirePermission,
   requireAnyPermission,

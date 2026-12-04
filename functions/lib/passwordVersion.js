@@ -1,8 +1,9 @@
 /**
  * Versión de contraseña para invalidar JWTs al reset/cambio.
  * Cache en memoria (TTL corto) + invalidación inmediata al mutar password.
- * El mismo cache guarda si el usuario está activo, así el middleware `auth`
- * rechaza usuarios desactivados sin sumar lecturas a Firestore por request.
+ * El mismo cache guarda si el usuario está activo y si debe cambiar la
+ * contraseña, así el middleware `auth` rechaza esos usuarios sin sumar lecturas
+ * a Firestore por request.
  */
 
 const CACHE_TTL_MS = 60 * 1000;
@@ -14,7 +15,12 @@ const SESSION_PASSWORD_CHANGED_MESSAGE =
 const USER_INACTIVE_MESSAGE =
   'Su cuenta ha sido deshabilitada. Contacte a un administrador.';
 
+const MUST_CHANGE_PASSWORD_MESSAGE =
+  'Tenés que cambiar tu contraseña antes de seguir.';
+
 const isUserActive = (userData = {}) => userData.active !== false;
+
+const mustChangeUserPassword = (userData = {}) => userData.mustChangePassword === true;
 
 const getPasswordVersion = (userData = {}) => {
   const n = Number(userData.passwordVersion);
@@ -40,33 +46,54 @@ const getCachedPasswordVersion = (userId) => {
   return entry ? entry.version : null;
 };
 
+/** Sin mustChangePassword conocido no hay estado completo: se relee el doc. */
 const getCachedUserAuthState = (userId) => {
   const entry = getCachedEntry(userId);
-  return entry ? { version: entry.version, active: entry.active !== false } : null;
+  if (!entry || typeof entry.mustChangePassword !== 'boolean') return null;
+  return {
+    version: entry.version,
+    active: entry.active !== false,
+    mustChangePassword: entry.mustChangePassword
+  };
 };
 
 /**
  * @param {string} userId
  * @param {number} version
  * @param {boolean} [active] si se omite, conserva el estado cacheado previo (o true).
+ * @param {boolean} [mustChangePassword] si se omite, solo se conserva el previo
+ *   cuando la versión no cambió; si no, queda desconocido y se relee el doc.
  */
-const setCachedPasswordVersion = (userId, version, active) => {
+const setCachedPasswordVersion = (userId, version, active, mustChangePassword) => {
   const key = String(userId || '');
   if (!key) return;
   const prev = versionCache.get(key);
+  const resolvedVersion = getPasswordVersion({ passwordVersion: version });
   const resolvedActive = typeof active === 'boolean'
     ? active
     : (prev ? prev.active !== false : true);
+  let resolvedMustChange = null;
+  if (typeof mustChangePassword === 'boolean') {
+    resolvedMustChange = mustChangePassword;
+  } else if (prev && prev.version === resolvedVersion && typeof prev.mustChangePassword === 'boolean') {
+    resolvedMustChange = prev.mustChangePassword;
+  }
   versionCache.set(key, {
-    version: getPasswordVersion({ passwordVersion: version }),
+    version: resolvedVersion,
     active: resolvedActive,
+    mustChangePassword: resolvedMustChange,
     loadedAt: Date.now()
   });
 };
 
-/** Cachea versión + estado activo a partir del doc del usuario ya leído. */
+/** Cachea versión, estado activo y mustChangePassword a partir del doc ya leído. */
 const cacheUserAuthState = (userId, userData = {}) => {
-  setCachedPasswordVersion(userId, getPasswordVersion(userData), isUserActive(userData));
+  setCachedPasswordVersion(
+    userId,
+    getPasswordVersion(userData),
+    isUserActive(userData),
+    mustChangeUserPassword(userData)
+  );
 };
 
 const invalidatePasswordVersionCache = (userId) => {
@@ -75,8 +102,9 @@ const invalidatePasswordVersionCache = (userId) => {
 };
 
 /**
- * Resuelve versión + estado activo (cache → Firestore).
- * @returns {Promise<{version:number, active:boolean}|null>} null si el usuario no existe
+ * Resuelve versión, estado activo y mustChangePassword (cache → Firestore).
+ * @returns {Promise<{version:number, active:boolean, mustChangePassword:boolean}|null>}
+ *   null si el usuario no existe
  */
 const resolveUserAuthState = async (db, userId) => {
   const cached = getCachedUserAuthState(userId);
@@ -86,7 +114,11 @@ const resolveUserAuthState = async (db, userId) => {
   if (!snap.exists) return null;
   const data = snap.data() || {};
   cacheUserAuthState(userId, data);
-  return { version: getPasswordVersion(data), active: isUserActive(data) };
+  return {
+    version: getPasswordVersion(data),
+    active: isUserActive(data),
+    mustChangePassword: mustChangeUserPassword(data)
+  };
 };
 
 /**
@@ -98,7 +130,12 @@ const resolvePasswordVersion = async (db, userId) => {
   return state ? state.version : null;
 };
 
-const assertTokenPasswordVersion = async (db, tokenPayload = {}) => {
+/**
+ * Valida el token contra el estado actual del usuario y devuelve ese mismo
+ * estado, para decidir sobre él sin volver a leerlo.
+ * @returns {Promise<{version:number, active:boolean, mustChangePassword:boolean}>}
+ */
+const resolveTokenAuthState = async (db, tokenPayload = {}) => {
   const userId = tokenPayload.id;
   if (!userId) {
     const err = new Error('Token no válido');
@@ -132,6 +169,11 @@ const assertTokenPasswordVersion = async (db, tokenPayload = {}) => {
     throw err;
   }
 
+  return state;
+};
+
+const assertTokenPasswordVersion = async (db, tokenPayload = {}) => {
+  const state = await resolveTokenAuthState(db, tokenPayload);
   return state.version;
 };
 
@@ -144,7 +186,9 @@ module.exports = {
   CACHE_TTL_MS,
   SESSION_PASSWORD_CHANGED_MESSAGE,
   USER_INACTIVE_MESSAGE,
+  MUST_CHANGE_PASSWORD_MESSAGE,
   isUserActive,
+  mustChangeUserPassword,
   getPasswordVersion,
   nextPasswordVersion,
   getCachedPasswordVersion,
@@ -154,6 +198,7 @@ module.exports = {
   invalidatePasswordVersionCache,
   resolveUserAuthState,
   resolvePasswordVersion,
+  resolveTokenAuthState,
   assertTokenPasswordVersion,
   _clearPasswordVersionCacheForTests
 };

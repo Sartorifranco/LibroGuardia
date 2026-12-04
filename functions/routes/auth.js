@@ -21,7 +21,12 @@ const {
 } = require('../lib/loginRateLimit');
 const { exchangePairingCode } = require('../lib/lectorPairing');
 const { resolveApiBaseUrl } = require('../lib/lectores');
-const { seedInitialUsers, isBootstrapCompleted, INITIAL_USERS } = require('../seedUsers');
+const {
+  seedInitialUsers,
+  isBootstrapCompleted,
+  validateInitialPassword,
+  INITIAL_USERS
+} = require('../seedUsers');
 const { changeOwnPassword } = require('../lib/changePassword');
 const { selfRegisterEmployee } = require('../lib/selfRegister');
 const { verifyEmailToken, resendVerification } = require('../lib/emailVerification');
@@ -31,6 +36,7 @@ const {
 } = require('../lib/passwordVersion');
 const {
   auth,
+  authAllowingPasswordChange,
   signAuthToken,
   sendServerError,
   getUserPermissions,
@@ -79,7 +85,14 @@ router.post('/api/setup/initial-users', async (req, res) => {
       });
     }
 
-    const results = await seedInitialUsers();
+    // La contraseña inicial la elige quien instala; el repo no trae ninguna.
+    const initialPassword = req.body?.initialPassword;
+    const passwordError = validateInitialPassword(initialPassword);
+    if (passwordError) {
+      return res.status(400).json({ message: passwordError, code: 'INITIAL_PASSWORD_REQUIRED' });
+    }
+
+    const results = await seedInitialUsers({ initialPassword });
 
     // Nunca se devuelven contraseñas: los usuarios nuevos quedan con mustChangePassword.
     res.json({
@@ -338,7 +351,7 @@ router.post('/api/auth/pairing-exchange', async (req, res) => {
   }
 });
 
-router.post('/api/auth/change-password', auth, async (req, res) => {
+router.post('/api/auth/change-password', authAllowingPasswordChange, async (req, res) => {
   try {
     const { currentPassword, newPassword } = req.body || {};
     const result = await changeOwnPassword({

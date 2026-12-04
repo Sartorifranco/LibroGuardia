@@ -190,6 +190,7 @@ describe('POST /api/setup/initial-users', () => {
   let srv;
   const prevKey = process.env.SETUP_KEY;
   const SETUP_KEY = 'setup-key-de-prueba-larga-123456';
+  const PLACEHOLDER_INITIAL_PASSWORD = 'placeholder-clave-inicial';
 
   before(async () => {
     process.env.JWT_SECRET = TEST_JWT_SECRET;
@@ -234,11 +235,23 @@ describe('POST /api/setup/initial-users', () => {
     assert.equal(res.status, 403);
   });
 
+  it('sin contraseña inicial provista por quien instala → 400 y no crea usuarios', async () => {
+    process.env.SETUP_KEY = SETUP_KEY;
+    for (const body of [{ force: true }, { force: true, initialPassword: 'corta' }]) {
+      const res = await srv.request('POST', '/api/setup/initial-users', {
+        headers: { 'x-setup-key': SETUP_KEY },
+        body
+      });
+      assert.equal(res.status, 400);
+      assert.equal(mem.hasDoc('users', 'prueba.guardia'), false);
+    }
+  });
+
   it('nunca devuelve contraseñas, no resetea existentes y crea faltantes con mustChangePassword', async () => {
     process.env.SETUP_KEY = SETUP_KEY;
     const res = await srv.request('POST', '/api/setup/initial-users', {
       headers: { 'x-setup-key': SETUP_KEY },
-      body: { force: true }
+      body: { force: true, initialPassword: PLACEHOLDER_INITIAL_PASSWORD }
     });
     assert.equal(res.status, 200);
     assert.doesNotMatch(res.text, /password"\s*:/i);
@@ -246,6 +259,7 @@ describe('POST /api/setup/initial-users', () => {
     INITIAL_USERS.forEach((u) => {
       assert.equal(res.text.includes(u.password), false, 'no debe filtrar contraseñas por defecto');
     });
+    assert.equal(res.text.includes(PLACEHOLDER_INITIAL_PASSWORD), false);
 
     const existing = mem.getDoc('users', 'admin@bacarsa.com.ar');
     assert.equal(existing.password, 'HASH-EXISTENTE', 'force no resetea contraseña existente');
@@ -254,7 +268,7 @@ describe('POST /api/setup/initial-users', () => {
     const created = mem.getDoc('users', 'prueba.guardia');
     assert.ok(created, 'crea usuario faltante');
     assert.equal(created.mustChangePassword, true);
-    assert.ok(await bcrypt.compare('Guardia123', created.password));
+    assert.ok(await bcrypt.compare(PLACEHOLDER_INITIAL_PASSWORD, created.password));
 
     const adminResult = res.body.results.find((r) => r.username === 'admin@bacarsa.com.ar');
     assert.equal(adminResult.created, false);

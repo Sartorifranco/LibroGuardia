@@ -39,7 +39,8 @@ function bearer(req) {
   return match ? match[1] : '';
 }
 
-function requireOperator(hub, token) {
+/** Con mustChangePassword solo pasa la ruta de cambio de contraseña. */
+function requireOperator(hub, token, { allowMustChangePassword = false } = {}) {
   if (!token) return { error: { status: 401, body: { message: 'No token, autorización denegada' } } };
   const checked = verifyOperatorToken(hub.edge.db, token, hub.now());
   if (!checked.ok) {
@@ -66,6 +67,14 @@ function requireOperator(hub, token) {
           message: 'Su cuenta ha sido deshabilitada. Contacte a un administrador.',
           code: 'USER_INACTIVE'
         }
+      }
+    };
+  }
+  if (op.mustChangePassword !== false && !allowMustChangePassword) {
+    return {
+      error: {
+        status: 403,
+        body: { message: 'Tenés que cambiar tu contraseña antes de seguir.', code: 'MUST_CHANGE_PASSWORD' }
       }
     };
   }
@@ -139,7 +148,7 @@ class LanApi {
 
     if (pathname === '/api/auth/change-password') {
       if (method !== 'POST') return fail(405, { message: 'Método no permitido' });
-      const auth = requireOperator(this.hub, bearer(req));
+      const auth = requireOperator(this.hub, bearer(req), { allowMustChangePassword: true });
       if (auth.error) return fail(auth.error.status, auth.error.body);
       await readJson(req);
       return fail(501, CHANGE_PASSWORD);
