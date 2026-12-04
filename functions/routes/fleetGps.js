@@ -15,7 +15,8 @@ const {
   auth,
   requirePermission,
   requireAnyPermission,
-  sendServerError
+  sendServerError,
+  sendRouteError
 } = require('../middleware/auth');
 
 const router = express.Router();
@@ -127,7 +128,7 @@ router.put('/api/admin/fleet-gps', auth, requirePermission('access.control'), as
     const providerName = getGpsProvider(config.provider).displayName;
     res.json({ message: `Configuración GPS ${providerName} guardada`, config: publicFleetGpsConfig(config) });
   } catch (err) {
-    sendServerError(res, err, 'Error al guardar config GPS');
+    sendRouteError(res, err, 'Error al guardar config GPS');
   }
 });
 

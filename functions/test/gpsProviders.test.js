@@ -76,6 +76,8 @@ describe('UBIKA fetchDevices / fetchPositions', () => {
   it('consulta /api/devices y /api/positions con Bearer', async () => {
     const calls = [];
     const originalFetch = global.fetch;
+    const originalUrl = process.env.UBIKA_API_URL;
+    process.env.UBIKA_API_URL = 'https://ubika.example';
     global.fetch = mock.fn(async (url) => {
       calls.push(url);
       if (String(url).endsWith('/api/devices')) {
@@ -111,6 +113,8 @@ describe('UBIKA fetchDevices / fetchPositions', () => {
       assert.equal(fleet[0].plate, 'AF174HL');
     } finally {
       global.fetch = originalFetch;
+      if (originalUrl === undefined) delete process.env.UBIKA_API_URL;
+      else process.env.UBIKA_API_URL = originalUrl;
     }
   });
 });

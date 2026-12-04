@@ -50,6 +50,7 @@ No hace falta devolver geocerca, zona ni distancia: eso lo calcula `fleetGps.js`
 
 - Auth: header `Authorization: Bearer <token>`
 - Env: `UBIKA_API_URL` (default `https://ubika.rastreo.com.ar`), `UBIKA_API_TOKEN`
+- El token solo se manda por https al host de `https://ubika.rastreo.com.ar` o al de `UBIKA_API_URL`. Desde la app no se puede guardar otro host, y cambiar de host exige escribir el token de nuevo.
 - También se pueden guardar URL y token en `settings/fleetGps` (el token no se expone al frontend; viaja enmascarado)
 - Endpoints: `GET {apiUrl}/api/devices`, `GET {apiUrl}/api/positions` (arrays JSON estilo Traccar)
 
