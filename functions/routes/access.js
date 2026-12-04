@@ -57,7 +57,7 @@ const {
   sendServerError,
   sendRouteError
 } = require('../middleware/auth');
-const { resolveAuthUsername } = require('../lib/lectores');
+const { resolveAuthUsername, listDoorIdsForKioskUser } = require('../lib/lectores');
 const { cachedGuardHandler, invalidateGuardCache } = require('../lib/guardResponseCache');
 
 const router = express.Router();
@@ -407,6 +407,19 @@ router.post('/api/guard/exceptional-entry', auth, requirePermission('access.exce
   }
 });
 
+/**
+ * Usuario con lectores (estación de puerta): solo opera sus puertas y recibe el relé local.
+ * Sin lectores (guardia o admin en el navegador): sigue la decisión normal, sin datos del relé.
+ */
+const resolveKioskDoorScope = async (user) => {
+  const linked = await listDoorIdsForKioskUser(resolveAuthUsername(user));
+  return linked.size
+    ? { allowedDoorIds: linked, exposeLocalRelay: true }
+    : { allowedDoorIds: null, exposeLocalRelay: false };
+};
+
+const sendDoorNotLinked = (res, err) => res.status(403).json({ message: err.message, code: err.code });
+
 router.post('/api/access/kiosk-scan', auth, requirePermission('access.kiosk'), async (req, res) => {
   const t0 = Date.now();
   try {
@@ -420,7 +433,8 @@ router.post('/api/access/kiosk-scan', auth, requirePermission('access.kiosk'), a
       return res.status(normalized.status).json({ message: normalized.message });
     }
 
-    const result = await processKioskScan(normalized.args);
+    const scope = await resolveKioskDoorScope(req.user);
+    const result = await processKioskScan({ ...normalized.args, ...scope });
 
     console.log('[kiosk-scan-http]', JSON.stringify({
       wallMs: Date.now() - t0,
@@ -435,6 +449,7 @@ router.post('/api/access/kiosk-scan', auth, requirePermission('access.kiosk'), a
       wallMs: Date.now() - t0,
       error: err.message
     }));
+    if (err.code === 'door_not_linked') return sendDoorNotLinked(res, err);
     sendServerError(res, err, 'Error en control de acceso');
   }
 });
@@ -451,7 +466,8 @@ router.post('/api/access/ingest', auth, requirePermission('access.kiosk'), async
       return res.status(normalized.status).json({ message: normalized.message });
     }
 
-    const result = await processKioskScan(normalized.args);
+    const scope = await resolveKioskDoorScope(req.user);
+    const result = await processKioskScan({ ...normalized.args, ...scope });
     console.log('[access-ingest-http]', JSON.stringify({
       wallMs: Date.now() - t0,
       authorized: result?.authorized,
@@ -472,6 +488,7 @@ router.post('/api/access/ingest', auth, requirePermission('access.kiosk'), async
       wallMs: Date.now() - t0,
       error: err.message
     }));
+    if (err.code === 'door_not_linked') return sendDoorNotLinked(res, err);
     sendServerError(res, err, 'Error en ingest de acceso');
   }
 });
@@ -593,10 +610,13 @@ router.get(
   requirePermission('access.kiosk'),
   async (req, res) => {
     try {
+      // Solo puertas vinculadas a este usuario: la respuesta lleva padrón y relé.
+      const allowedDoorIds = await listDoorIdsForKioskUser(resolveAuthUsername(req.user));
       const allowlist = await resolveDoorAllowlist(req.params.doorId, {
         clientVersion: req.query.clientVersion,
         clientDateBucket: req.query.clientDateBucket,
-        force: req.query.force
+        force: req.query.force,
+        allowedDoorIds
       });
       if (allowlist.unchanged) {
         return res.status(200).json(allowlist);
