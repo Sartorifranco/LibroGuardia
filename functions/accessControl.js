@@ -742,7 +742,12 @@ const triggerAccessIfAuthorized = async ({
   }
 };
 
-const processKioskScan = async ({ rawData, username, doorId = null, readerId = 'default' }) =>
+/**
+ * @param {Set<string>|null} [stationDoorIds] puertas que el usuario puede operar;
+ *   null/undefined = sin restricción (guardia/admin). Se valida contra la puerta
+ *   resuelta y esa misma puerta es la que se abre.
+ */
+const processKioskScan = async ({ rawData, username, doorId = null, readerId = 'default', stationDoorIds = null }) =>
   runWithKioskProfile({ doorId, readerId, username }, async () => {
   const { openDoor, resolveDoorContext, buildRelayConfigForDoor } = require('./doorController');
   const { resolveScanContext } = require('./lib/accessAuthMethods');
@@ -756,11 +761,18 @@ const processKioskScan = async ({ rawData, username, doorId = null, readerId = '
   const effectiveReaderId = prefixed?.readerId || readerId || 'default';
   const isGuardDesk = effectiveReaderId === 'guard-desk';
 
-  const [{ door, airlockState }, config] = await Promise.all([
+  const [{ door, airlockState, doorsConfig }, config] = await Promise.all([
     resolveDoorContext({ doorId, readerId: effectiveReaderId }),
     getAccessControlConfig()
   ]);
   profileMark('kiosk.doorContext+accessConfig');
+
+  if (stationDoorIds && !stationDoorIds.has(door.id)) {
+    profileFinish({ ok: false, reason: 'door_not_bound' });
+    const error = new Error('Esta estación no está vinculada a esa puerta');
+    error.status = 403;
+    throw error;
+  }
   const scan = await resolveScanContext({ rawData: effectiveRawData, door });
   profileMark('kiosk.resolveScanContext');
 
@@ -1037,6 +1049,7 @@ const processKioskScan = async ({ rawData, username, doorId = null, readerId = '
     try {
       const openResult = await openDoor({
         doorId: door.id,
+        doorsConfig,
         username,
         personId: result.personId,
         entryId: result.entryId,

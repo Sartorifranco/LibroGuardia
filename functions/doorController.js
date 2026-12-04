@@ -509,11 +509,13 @@ const openDoor = async ({
   authMethod = null,
   movementType = 'ingreso',
   pulseSeconds = null,
-  pulseMode = null
+  pulseMode = null,
+  /** Config ya leída por quien autorizó la puerta: se abre esa misma puerta, sin releer. */
+  doorsConfig: resolvedDoorsConfig = null
 }) => {
   const [globalConfig, doorsConfig] = await Promise.all([
     getAccessControlConfig(),
-    getDoorsConfig()
+    resolvedDoorsConfig || getDoorsConfig()
   ]);
 
   const door = (() => {
