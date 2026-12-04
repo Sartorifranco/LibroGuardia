@@ -98,7 +98,7 @@ El puente SR201 **no** se despliega desde Actions. En planta:
 
 Opción A — HTTP (una vez, con `SETUP_KEY`):
 
-`POST /api/setup/initial-users` con header `x-setup-key` o body `setupKey`.
+`POST /api/setup/initial-users` con header `x-setup-key` o body `setupKey`, y en el body `initialPassword`: la contraseña temporal que elegís vos (mínimo 8 caracteres). El repo no trae contraseñas. Pasala al cliente por otro canal; hasta que cada usuario la cambie, la sesión solo sirve para cambiarla.
 
 Opción B — script local (hace falta `functions/serviceAccountKey.json` del **cliente**):
 

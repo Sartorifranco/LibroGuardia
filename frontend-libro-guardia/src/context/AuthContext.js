@@ -114,9 +114,11 @@ export function AuthProvider({ children }) {
             || err.status === 0
             || err.status === 502
           );
+          // MUST_CHANGE_PASSWORD: ya se muestra la pantalla de cambio obligatorio.
+          const mustChange = err.data?.code === 'MUST_CHANGE_PASSWORD';
           if (!keepSession) {
             logout();
-          } else if (err.isForbidden || err.status === 403) {
+          } else if ((err.isForbidden || err.status === 403) && !mustChange) {
             showError(err.message || 'No tenés permiso para hacer esto.');
           }
         }
