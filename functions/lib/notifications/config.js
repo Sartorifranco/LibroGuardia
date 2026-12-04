@@ -1,4 +1,5 @@
 const { db, FieldValue } = require('../../firestore');
+const { smtpPasswordBinding } = require('./email');
 
 const SETTINGS_DOC = 'notificationsConfig';
 
@@ -81,16 +82,20 @@ const normalizeConfig = (raw = {}) => {
   EVENT_TYPES.forEach((key) => {
     events[key] = normalizeEvent(key, raw.events?.[key]);
   });
+  const smtp = {
+    host: String(smtpRaw.host || '').trim(),
+    port: Number(smtpRaw.port) || 587,
+    secure: smtpRaw.secure === true,
+    user: String(smtpRaw.user || '').trim(),
+    password: String(smtpRaw.password || ''),
+    from: String(smtpRaw.from || '').trim()
+  };
+  if (typeof smtpRaw.passwordBinding === 'string') {
+    smtp.passwordBinding = smtpRaw.passwordBinding;
+  }
   return {
     enabled: raw.enabled === true,
-    smtp: {
-      host: String(smtpRaw.host || '').trim(),
-      port: Number(smtpRaw.port) || 587,
-      secure: smtpRaw.secure === true,
-      user: String(smtpRaw.user || '').trim(),
-      password: String(smtpRaw.password || ''),
-      from: String(smtpRaw.from || '').trim()
-    },
+    smtp,
     events,
     updatedAt: raw.updatedAt || null
   };
@@ -105,10 +110,11 @@ const getNotificationsConfig = async () => {
 /** Vista pública: nunca expone el password SMTP en claro. */
 const publicNotificationsConfig = (config) => {
   const normalized = normalizeConfig(config);
+  const { passwordBinding: _binding, ...smtp } = normalized.smtp;
   return {
     ...normalized,
     smtp: {
-      ...normalized.smtp,
+      ...smtp,
       password: '',
       hasPassword: Boolean(String(config?.smtp?.password || '').trim())
     }
@@ -117,14 +123,20 @@ const publicNotificationsConfig = (config) => {
 
 const saveNotificationsConfig = async (updates = {}) => {
   const current = await getNotificationsConfig();
+  const { passwordBinding: _ignored, ...smtpUpdates } = updates.smtp || {};
   const nextSmtp = {
     ...current.smtp,
-    ...(updates.smtp || {})
+    ...smtpUpdates
   };
-  // Si el cliente manda password vacío, conservar el existente (mismo criterio que API keys).
-  if (!String(updates.smtp?.password || '').trim()) {
-    nextSmtp.password = current.smtp.password || '';
+  if (String(smtpUpdates.password || '').trim()) {
+    nextSmtp.password = String(smtpUpdates.password);
+  } else {
+    // Password vacío: se conserva el guardado solo si sigue siendo el mismo servidor y usuario.
+    // Si cambian, hay que volver a escribir la contraseña.
+    const sameServer = smtpPasswordBinding(nextSmtp) === smtpPasswordBinding(current.smtp);
+    nextSmtp.password = sameServer ? (current.smtp.password || '') : '';
   }
+  nextSmtp.passwordBinding = nextSmtp.password ? smtpPasswordBinding(nextSmtp) : '';
 
   const nextEvents = { ...current.events };
   EVENT_TYPES.forEach((key) => {
