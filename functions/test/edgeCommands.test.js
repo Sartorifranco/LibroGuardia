@@ -58,11 +58,12 @@ describe('Edge: comandos pendientes y señal en el head', () => {
   };
   const counter = () => cloud.fs.peek('sites/principal/status/commands');
 
-  it('head sin comandos: pendingCommands 0 con 1 sola lectura extra', async () => {
+  it('head sin comandos: pendingCommands 0 con 1 sola lectura extra (+1 del equipo)', async () => {
     cloud.fs.resetStats();
     const h = await head();
     assert.equal(h.pendingCommands, 0);
-    assert.equal(cloud.fs.stats.reads, 1, cloud.fs.stats.log.join('\n'));
+    // devices/hub-1 (equipo sigue activo) + contador de comandos.
+    assert.equal(cloud.fs.stats.reads, 2, cloud.fs.stats.log.join('\n'));
     assert.equal(cloud.fs.stats.writes, 0);
   });
 
@@ -87,7 +88,7 @@ describe('Edge: comandos pendientes y señal en el head', () => {
     assert.equal(cmd.doorId, 'p1');
     assert.equal(cmd.controllerId, 'ctl-a');
     assert.equal(cmd.action, 'open');
-    assert.equal(cloud.fs.stats.reads, 1);
+    assert.equal(cloud.fs.stats.reads, 2, 'equipo + query de pendientes');
     assert.equal(cloud.fs.stats.writes, 0);
 
     // Forma real del hub (scripts/edge/hub/commands.js report()).

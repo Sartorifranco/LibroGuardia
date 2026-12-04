@@ -6,11 +6,13 @@
  *   → `mss-edge enroll <código>` genera par Ed25519 y canjea el código
  *   → deviceId + refresh token (la nube guarda solo sha256)
  *   → POST /token firmado con la clave del equipo rota el refresh y devuelve un JWT de 1 h
- *     (claims {sub, kind:'device', siteId, deviceKind}) y, para el hub, un custom token Firebase.
+ *     (claims {sub, kind:'device', siteId, deviceKind, tv}) y, para el hub, un custom token Firebase.
+ *   → cada pedido con ese JWT relee devices/{id}: solo sirve si sigue `active` y `tv` == tokenVersion.
  *
  * Colecciones:
  *   devices/{deviceId}            { siteId, kind, name, doorIds, status active|pending|revoked|replaced,
- *                                   pubKey (PEM SPKI), refreshHash, prevRefreshHash, ... }
+ *                                   pubKey (PEM SPKI), refreshHash, prevRefreshHash,
+ *                                   tokenVersion (+1 al revocar/reemplazar), ... }
  *   deviceEnrollCodes/{sha256}    { deviceId, siteId, expiresAt (ms), usedAt (ms|null) }
  */
 
@@ -221,6 +223,7 @@ const revokeDevice = async (deviceId, { by = null, reason = null } = {}) => {
     status: 'revoked',
     refreshHash: null,
     prevRefreshHash: null,
+    tokenVersion: FieldValue.increment(1),
     revokedAt: Date.now(),
     revokedBy: by,
     revokeReason: reason ? String(reason).slice(0, 300) : null,
@@ -249,6 +252,7 @@ const replaceDevice = async (deviceId, { by = null, name = null } = {}) => {
     replacedBy: created.device.id,
     refreshHash: null,
     prevRefreshHash: null,
+    tokenVersion: FieldValue.increment(1),
     replacedAt: Date.now(),
     updatedAt: FieldValue.serverTimestamp()
   };
@@ -301,10 +305,60 @@ const enrollDevice = async ({ code, publicKey, kind, hostname } = {}, now = Date
   return { ...result, refreshToken };
 };
 
-const signDeviceToken = ({ deviceId, siteId, deviceKind }) => signAuthToken(
-  { sub: deviceId, kind: 'device', siteId, deviceKind },
+const tokenVersionOf = (value) => {
+  const n = Number(value);
+  return Number.isInteger(n) && n > 0 ? n : 0;
+};
+
+const signDeviceToken = ({ deviceId, siteId, deviceKind, tokenVersion = 0 }) => signAuthToken(
+  { sub: deviceId, kind: 'device', siteId, deviceKind, tv: tokenVersionOf(tokenVersion) },
   { expiresIn: DEVICE_TOKEN_TTL }
 );
+
+const deviceRevokedError = () => httpError(401, 'Equipo revocado o reemplazado', 'DEVICE_REVOKED');
+
+/**
+ * El JWT de equipo solo vale mientras el equipo siga `active` y con el mismo `tokenVersion`
+ * (revocar/reemplazar lo incrementa). Devuelve la identidad tomada del registro, no del token.
+ */
+const deviceIdentityFromRecord = (id, d, claims = {}) => {
+  if (!d) throw httpError(401, INVALID_DEVICE_CREDENTIALS, 'INVALID_DEVICE');
+  if (d.status !== 'active') throw deviceRevokedError();
+  if (tokenVersionOf(d.tokenVersion) !== tokenVersionOf(claims.tokenVersion)) throw deviceRevokedError();
+  const siteId = d.siteId || DEFAULT_SITE_ID;
+  if (String(claims.siteId) !== siteId || String(claims.kind) !== String(d.kind)) {
+    throw httpError(401, INVALID_DEVICE_CREDENTIALS, 'INVALID_DEVICE');
+  }
+  return { id, siteId, kind: d.kind, tokenVersion: tokenVersionOf(d.tokenVersion) };
+};
+
+const deviceRefOf = (deviceId) => {
+  const id = String(deviceId || '').trim();
+  if (!id || id.includes('/')) throw httpError(401, INVALID_DEVICE_CREDENTIALS, 'INVALID_DEVICE');
+  return db.collection(DEVICES_COLLECTION).doc(id);
+};
+
+/**
+ * Autorización de cada pedido con JWT de equipo (claims ya verificados por firma).
+ * @returns {Promise<{device: {id, siteId, kind, tokenVersion}, record: object}>}
+ */
+const authorizeDevice = async ({ deviceId, siteId, kind, tokenVersion }) => {
+  const ref = deviceRefOf(deviceId);
+  const snap = await ref.get();
+  const record = snap.exists ? snap.data() || {} : null;
+  return { device: deviceIdentityFromRecord(ref.id, record, { siteId, kind, tokenVersion }), record };
+};
+
+/**
+ * Dentro de la transacción que escribe en nombre del equipo: falla si el equipo autorizado
+ * dejó de estar activo o cambió desde `authorizeDevice` (lectura antes de cualquier escritura).
+ */
+const assertDeviceStillAuthorized = async (tx, device) => {
+  if (!device || !device.id) throw httpError(401, INVALID_DEVICE_CREDENTIALS, 'INVALID_DEVICE');
+  const ref = deviceRefOf(device.id);
+  const snap = await tx.get(ref);
+  return deviceIdentityFromRecord(ref.id, snap.exists ? snap.data() || {} : null, device);
+};
 
 /** Custom token Firebase (solo hub): el listener de `compiled/head` y `commands`. */
 const createFirebaseCustomToken = async ({ deviceId, siteId, kind }) => (
@@ -333,9 +387,7 @@ const exchangeDeviceToken = async ({ deviceId, ts, signature, refreshToken } = {
     const snap = await tx.get(devRef);
     const d = snap.exists ? snap.data() || {} : null;
     if (!d || !d.pubKey) return { error: httpError(401, INVALID_DEVICE_CREDENTIALS, 'INVALID_DEVICE') };
-    if (d.status !== 'active') {
-      return { error: httpError(401, 'Equipo revocado o reemplazado', 'DEVICE_REVOKED') };
-    }
+    if (d.status !== 'active') return { error: deviceRevokedError() };
     if (!tokenSigningMessages(id, t).some((msg) => verifyDeviceSignature(d.pubKey, msg, signature))) {
       return { error: httpError(401, INVALID_DEVICE_CREDENTIALS, 'BAD_SIGNATURE') };
     }
@@ -369,12 +421,17 @@ const exchangeDeviceToken = async ({ deviceId, ts, signature, refreshToken } = {
       lastTokenAt: now,
       updatedAt: FieldValue.serverTimestamp()
     }, { merge: true });
-    return { device: { id, siteId: d.siteId || DEFAULT_SITE_ID, kind: d.kind } };
+    return { device: { id, siteId: d.siteId || DEFAULT_SITE_ID, kind: d.kind, tokenVersion: tokenVersionOf(d.tokenVersion) } };
   });
   if (outcome.error) throw outcome.error;
 
   const { device } = outcome;
-  const token = signDeviceToken({ deviceId: device.id, siteId: device.siteId, deviceKind: device.kind });
+  const token = signDeviceToken({
+    deviceId: device.id,
+    siteId: device.siteId,
+    deviceKind: device.kind,
+    tokenVersion: device.tokenVersion
+  });
   const out = {
     token,
     expiresIn: DEVICE_TOKEN_TTL_SECONDS,
@@ -481,6 +538,9 @@ module.exports = {
   enrollDevice,
   exchangeDeviceToken,
   signDeviceToken,
+  authorizeDevice,
+  assertDeviceStillAuthorized,
+  deviceIdentityFromRecord,
   appendDeviceLog,
   listDeviceLog,
   reissueEnrollment

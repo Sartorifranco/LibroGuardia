@@ -227,7 +227,7 @@ describe('Edge: eventos, heartbeat, comandos, head y live', () => {
     assert.ok(after.egresoAt);
   });
 
-  it('presupuesto: 1 lectura + (1 + entries + alarmas + 1) escrituras; duplicado = 1 lectura y 0 escrituras', async () => {
+  it('presupuesto: 3 lecturas + (1 + entries + alarmas + 1) escrituras; duplicado = 3 lecturas y 0 escrituras', async () => {
     const events = [
       ev(10),
       ev(11, { side: 'out' }),
@@ -242,13 +242,14 @@ describe('Edge: eventos, heartbeat, comandos, head y live', () => {
     assert.equal(res.status, 200, res.text);
     const granted = 2;
     const alarms = 2;
-    assert.equal(ops.counter.reads, 1);
+    // Equipo al autorizar + equipo dentro de la transacción del lote + journal.
+    assert.equal(ops.counter.reads, 3);
     assert.equal(ops.counter.writes, 1 + granted + alarms + 1);
 
     ops.reset();
     const dup = await postEvents(body);
     assert.equal(dup.body.duplicate, true);
-    assert.equal(ops.counter.reads, 1);
+    assert.equal(ops.counter.reads, 3);
     assert.equal(ops.counter.writes, 0);
     assert.equal(mem.getDoc('entries', 'edge_hub-1_ctl-a_11').tipoMovimiento, 'egreso');
   });
