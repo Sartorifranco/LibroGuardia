@@ -40,6 +40,8 @@ const httpError = (status, message) => {
   return err;
 };
 
+const EMAIL_NOT_VERIFIED_REQUEST_MESSAGE = 'Confirmá tu mail para poder pedir accesos. Revisá tu correo.';
+
 const isGlobalApprover = (actor) => actor?.role === 'admin'
   || (Array.isArray(actor?.permissions) && actor.permissions.includes('autorizaciones.aprobar_todas'));
 
@@ -300,6 +302,9 @@ const buildRecord = async (input, actor) => {
 };
 
 const createAccessRequest = async (input, actor, { req, requireDoors = false } = {}) => {
+  if (actor && actor.role !== 'admin' && actor.emailVerified === false) {
+    throw Object.assign(httpError(403, EMAIL_NOT_VERIFIED_REQUEST_MESSAGE), { code: 'email_no_verificado' });
+  }
   const draft = await buildRecord(input, actor);
   if (requireDoors && !draft.puertas.length && !draft.destinoId && !draft.destinoNombre) {
     throw httpError(400, 'Elegí un destino o al menos una puerta.');

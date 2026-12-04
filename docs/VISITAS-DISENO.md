@@ -45,7 +45,7 @@ Estado: **propuesta para revisar** (2026-10-13). Referentes: Envoy, Eptura/Proxy
 
 El vencimiento del link (`inviteExpiresAt`) coincide con el fin de la validez.
 
-**Implementado (etapa 1c, backend):** `GET/PUT /api/admin/visitas/settings` (dominios, caché de 5 min en `lib/visitasSettings.js`); verificación del mail con `POST /api/public/empleado/verificar` y `POST /api/auth/resend-verification` (`lib/emailVerification.js`; el admin puede marcar `emailVerified` en el usuario); campos de la visita `duracion`, `validoHasta` y `scheduleId`. La ventana se calcula en un solo lugar (`siteCompiler/build.js` `visitPassWindow`) y la usan el borde, la nube y el link. Sin `maxUses` (por horas, día o mes) se vuelve a entrar después de salir; el antipassback sigue frenando dos ingresos seguidos.
+**Implementado (etapa 1c, backend):** `GET/PUT /api/admin/visitas/settings` (dominios, caché de 5 min en `lib/visitasSettings.js`); verificación del mail con `POST /api/public/empleado/verificar` y `POST /api/auth/resend-verification` (`lib/emailVerification.js`; el admin puede marcar `emailVerified` en el usuario, cargando una contraseña nueva). Sin el mail confirmado el autorregistrado no inicia sesión ni pide accesos de ningún tipo; el link exige elegir la contraseña (reemplaza la del registro y cierra sesiones previas) y, si venció, al intentar entrar se manda uno nuevo; campos de la visita `duracion`, `validoHasta` y `scheduleId`. La ventana se calcula en un solo lugar (`siteCompiler/build.js` `visitPassWindow`) y la usan el borde, la nube y el link. Sin `maxUses` (por horas, día o mes) se vuelve a entrar después de salir; el antipassback sigue frenando dos ingresos seguidos.
 
 ### 3.1 Tres tipos de persona externa (una sola pantalla para el anfitrión)
 

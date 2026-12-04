@@ -60,7 +60,10 @@ router.post('/api/requests', auth, requireAnyPermission(CAN_ASK), async (req, re
       request: created
     });
   } catch (err) {
-    res.status(err.status || 500).json({ message: err.message || 'No se pudo enviar la solicitud' });
+    res.status(err.status || 500).json({
+      message: err.message || 'No se pudo enviar la solicitud',
+      ...(err.code ? { code: err.code } : {})
+    });
   }
 });
 
