@@ -7,9 +7,26 @@ const nodemailer = require('nodemailer');
 
 const id = 'email';
 
+/**
+ * Identifica el servidor y la cuenta para los que se cargó la contraseña SMTP.
+ * Se guarda junto a la contraseña y se compara antes de presentarla.
+ */
+const smtpPasswordBinding = (smtp = {}) => JSON.stringify([
+  String(smtp.host || '').trim().toLowerCase().replace(/\.+$/, ''),
+  Number(smtp.port) || 587,
+  smtp.secure === true,
+  String(smtp.user || '').trim()
+]);
+
 const buildTransport = (smtp = {}) => {
   if (!smtp.host) {
     throw new Error('SMTP sin host configurado');
+  }
+  // Configs guardadas antes de existir passwordBinding no lo traen; cualquier guardado nuevo lo escribe.
+  const bound = typeof smtp.passwordBinding !== 'string'
+    || (smtp.passwordBinding !== '' && smtp.passwordBinding === smtpPasswordBinding(smtp));
+  if (smtp.user && smtp.password && !bound) {
+    throw new Error('La contraseña SMTP guardada es de otro servidor o usuario');
   }
   return nodemailer.createTransport({
     host: smtp.host,
@@ -59,5 +76,6 @@ const sendNotification = async (message, channelConfig = {}) => {
 module.exports = {
   id,
   sendNotification,
-  buildTransport
+  buildTransport,
+  smtpPasswordBinding
 };

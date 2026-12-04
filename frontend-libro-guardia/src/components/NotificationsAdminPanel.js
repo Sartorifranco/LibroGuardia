@@ -526,7 +526,7 @@ function NotificationsAdminPanel({ authToken, pendingAction, onPending, onSucces
                     className="input-field"
                     type="password"
                     aria-label="Contraseña del correo"
-                    placeholder={config.smtp.hasPassword ? 'Ya hay una guardada. Dejala vacía si no cambia.' : 'Contraseña'}
+                    placeholder={config.smtp.hasPassword ? 'Ya hay una guardada. Si cambiás el servidor o el usuario, escribila de nuevo.' : 'Contraseña'}
                     value={config.smtp.password || ''}
                     onChange={(e) => updateSmtp('password', e.target.value)}
                     autoComplete="new-password"
