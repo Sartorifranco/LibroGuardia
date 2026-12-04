@@ -97,7 +97,7 @@ const userToJSON = (doc, permissions = null) => {
   };
 };
 
-const auth = async (req, res, next) => {
+const buildAuth = ({ allowPendingPasswordChange = false } = {}) => async (req, res, next) => {
   const token = req.header('Authorization')?.replace('Bearer ', '');
   if (!token) {
     return res.status(401).json({ message: 'No token, autorización denegada' });
@@ -112,17 +112,26 @@ const auth = async (req, res, next) => {
 
   try {
     const payload = verifyAuthToken(token, secret);
-    // Rechaza tokens viejos (passwordVersion) y usuarios desactivados (todos los roles).
-    await assertTokenPasswordVersion(db, payload);
+    // Rechaza tokens viejos (passwordVersion), usuarios desactivados (todos los roles)
+    // y cuentas que todavía tienen que cambiar la contraseña.
+    await assertTokenPasswordVersion(db, payload, { allowPendingPasswordChange });
     req.user = payload;
     next();
   } catch (err) {
+    if (err.code === 'MUST_CHANGE_PASSWORD') {
+      return res.status(403).json({ message: err.message, code: err.code });
+    }
     const message = err.status === 401 && err.message
       ? err.message
       : 'Token no válido';
     res.status(401).json({ message, ...(err.code === 'USER_INACTIVE' ? { code: err.code } : {}) });
   }
 };
+
+const auth = buildAuth();
+
+/** Solo para POST /api/auth/change-password: acepta la sesión de una cuenta marcada. */
+const authAllowingPendingPasswordChange = buildAuth({ allowPendingPasswordChange: true });
 
 const authorize = (roles = []) => {
   if (typeof roles === 'string') roles = [roles];
@@ -230,6 +239,7 @@ module.exports = {
   getUserPermissions,
   userToJSON,
   auth,
+  authAllowingPendingPasswordChange,
   authorize,
   requirePermission,
   requireAnyPermission,

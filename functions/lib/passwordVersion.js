@@ -14,7 +14,12 @@ const SESSION_PASSWORD_CHANGED_MESSAGE =
 const USER_INACTIVE_MESSAGE =
   'Su cuenta ha sido deshabilitada. Contacte a un administrador.';
 
+const MUST_CHANGE_PASSWORD_MESSAGE =
+  'Tenés que cambiar tu contraseña antes de seguir.';
+
 const isUserActive = (userData = {}) => userData.active !== false;
+
+const isPasswordChangeRequired = (userData = {}) => userData.mustChangePassword === true;
 
 const getPasswordVersion = (userData = {}) => {
   const n = Number(userData.passwordVersion);
@@ -42,31 +47,47 @@ const getCachedPasswordVersion = (userId) => {
 
 const getCachedUserAuthState = (userId) => {
   const entry = getCachedEntry(userId);
-  return entry ? { version: entry.version, active: entry.active !== false } : null;
+  return entry
+    ? {
+      version: entry.version,
+      active: entry.active !== false,
+      mustChangePassword: entry.mustChangePassword === true
+    }
+    : null;
 };
 
 /**
  * @param {string} userId
  * @param {number} version
  * @param {boolean} [active] si se omite, conserva el estado cacheado previo (o true).
+ * @param {boolean} [mustChangePassword] si se omite, conserva el estado cacheado previo (o false).
  */
-const setCachedPasswordVersion = (userId, version, active) => {
+const setCachedPasswordVersion = (userId, version, active, mustChangePassword) => {
   const key = String(userId || '');
   if (!key) return;
   const prev = versionCache.get(key);
   const resolvedActive = typeof active === 'boolean'
     ? active
     : (prev ? prev.active !== false : true);
+  const resolvedMustChange = typeof mustChangePassword === 'boolean'
+    ? mustChangePassword
+    : (prev ? prev.mustChangePassword === true : false);
   versionCache.set(key, {
     version: getPasswordVersion({ passwordVersion: version }),
     active: resolvedActive,
+    mustChangePassword: resolvedMustChange,
     loadedAt: Date.now()
   });
 };
 
-/** Cachea versión + estado activo a partir del doc del usuario ya leído. */
+/** Cachea versión, estado activo y marca de cambio de contraseña a partir del doc ya leído. */
 const cacheUserAuthState = (userId, userData = {}) => {
-  setCachedPasswordVersion(userId, getPasswordVersion(userData), isUserActive(userData));
+  setCachedPasswordVersion(
+    userId,
+    getPasswordVersion(userData),
+    isUserActive(userData),
+    isPasswordChangeRequired(userData)
+  );
 };
 
 const invalidatePasswordVersionCache = (userId) => {
@@ -86,7 +107,11 @@ const resolveUserAuthState = async (db, userId) => {
   if (!snap.exists) return null;
   const data = snap.data() || {};
   cacheUserAuthState(userId, data);
-  return { version: getPasswordVersion(data), active: isUserActive(data) };
+  return {
+    version: getPasswordVersion(data),
+    active: isUserActive(data),
+    mustChangePassword: isPasswordChangeRequired(data)
+  };
 };
 
 /**
@@ -98,7 +123,12 @@ const resolvePasswordVersion = async (db, userId) => {
   return state ? state.version : null;
 };
 
-const assertTokenPasswordVersion = async (db, tokenPayload = {}) => {
+/**
+ * @param {object} [options]
+ * @param {boolean} [options.allowPendingPasswordChange] solo el cambio de contraseña
+ *   acepta una sesión de cuenta marcada con mustChangePassword.
+ */
+const assertTokenPasswordVersion = async (db, tokenPayload = {}, { allowPendingPasswordChange = false } = {}) => {
   const userId = tokenPayload.id;
   if (!userId) {
     const err = new Error('Token no válido');
@@ -132,6 +162,15 @@ const assertTokenPasswordVersion = async (db, tokenPayload = {}) => {
     throw err;
   }
 
+  // La marca del token se fija al emitirlo; la del doc/cache cubre una marca puesta después.
+  const mustChange = tokenPayload.mustChangePassword === true || state.mustChangePassword === true;
+  if (mustChange && !allowPendingPasswordChange) {
+    const err = new Error(MUST_CHANGE_PASSWORD_MESSAGE);
+    err.status = 403;
+    err.code = 'MUST_CHANGE_PASSWORD';
+    throw err;
+  }
+
   return state.version;
 };
 
@@ -144,7 +183,9 @@ module.exports = {
   CACHE_TTL_MS,
   SESSION_PASSWORD_CHANGED_MESSAGE,
   USER_INACTIVE_MESSAGE,
+  MUST_CHANGE_PASSWORD_MESSAGE,
   isUserActive,
+  isPasswordChangeRequired,
   getPasswordVersion,
   nextPasswordVersion,
   getCachedPasswordVersion,

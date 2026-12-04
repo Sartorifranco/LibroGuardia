@@ -356,7 +356,8 @@ router.put('/api/admin/users/:id', auth, requirePermission('users.edit'), async 
       setCachedPasswordVersion(
         id,
         updates.passwordVersion !== undefined ? updates.passwordVersion : getPasswordVersion(userToUpdate),
-        updates.active !== undefined ? updates.active !== false : userToUpdate.active !== false
+        updates.active !== undefined ? updates.active !== false : userToUpdate.active !== false,
+        updates.mustChangePassword === true || userToUpdate.mustChangePassword === true
       );
     }
     const updated = await userRef.get();

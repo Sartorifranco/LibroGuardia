@@ -50,6 +50,7 @@ export function AuthProvider({ children }) {
       method: 'POST',
       token: null,
       skipSessionExpiry: true,
+      allowForbidden: true,
       body: {
         username: String(username || '').trim().toLowerCase(),
         password
@@ -114,9 +115,11 @@ export function AuthProvider({ children }) {
             || err.status === 0
             || err.status === 502
           );
+          // MUST_CHANGE_PASSWORD: el login ya trajo el usuario y se muestra el cambio obligatorio.
+          const mustChange = err.data?.code === 'MUST_CHANGE_PASSWORD';
           if (!keepSession) {
             logout();
-          } else if (err.isForbidden || err.status === 403) {
+          } else if (!mustChange && (err.isForbidden || err.status === 403)) {
             showError(err.message || 'No tenés permiso para hacer esto.');
           }
         }
