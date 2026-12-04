@@ -31,6 +31,7 @@ const {
 } = require('../lib/passwordVersion');
 const {
   auth,
+  authAllowingPendingPasswordChange,
   signAuthToken,
   sendServerError,
   getUserPermissions,
@@ -259,6 +260,7 @@ router.post('/api/auth/login', async (req, res) => {
     const permissions = await getUserPermissions(user);
     const roleMeta = await getRoleById(user.role);
     const passwordVersion = getPasswordVersion(user);
+    const mustChangePassword = user.mustChangePassword === true;
     const token = signAuthToken(
       {
         id: snap.id,
@@ -267,7 +269,9 @@ router.post('/api/auth/login', async (req, res) => {
         username: user.username || snap.id,
         role: user.role,
         permissions,
-        passwordVersion
+        passwordVersion,
+        // Sesión limitada al cambio de contraseña; ese cambio sube passwordVersion y la invalida.
+        ...(mustChangePassword ? { mustChangePassword: true } : {})
       },
       { expiresIn: '8h' }
     );
@@ -281,7 +285,7 @@ router.post('/api/auth/login', async (req, res) => {
         roleLabel: roleMeta?.label || user.role,
         dashboardProfile: roleMeta?.dashboardProfile || user.role,
         active: user.active !== false,
-        mustChangePassword: user.mustChangePassword === true,
+        mustChangePassword,
         permissions,
         customPermissions: user.permissions || [],
         empresaId: user.empresaId || null,
@@ -338,7 +342,7 @@ router.post('/api/auth/pairing-exchange', async (req, res) => {
   }
 });
 
-router.post('/api/auth/change-password', auth, async (req, res) => {
+router.post('/api/auth/change-password', authAllowingPendingPasswordChange, async (req, res) => {
   try {
     const { currentPassword, newPassword } = req.body || {};
     const result = await changeOwnPassword({

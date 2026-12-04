@@ -93,7 +93,7 @@ const changeOwnPassword = async ({
       setCachedPasswordVersion
     } = require('./passwordVersion');
     invalidatePasswordVersionCache(userId);
-    setCachedPasswordVersion(userId, passwordVersion);
+    setCachedPasswordVersion(userId, passwordVersion, undefined, false);
   } catch {
     // ignore cache helpers en entornos de test mínimos
   }
