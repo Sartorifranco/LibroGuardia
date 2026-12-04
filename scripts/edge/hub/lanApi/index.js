@@ -21,6 +21,12 @@ const CAPABILITIES = ['auth', 'doors', 'open', 'entries', 'alarms', 'live', 'sca
 
 const UNSUPPORTED = { code: 'EDGE_UNSUPPORTED', message: 'Disponible solo con internet' };
 const CHANGE_PASSWORD = { code: 'EDGE_UNSUPPORTED', message: 'Cambiá tu contraseña cuando haya internet' };
+// El hub no puede cambiar contraseñas: con la bandera prendida no hay sesión
+// (ni login nuevo ni token viejo) hasta que se cambie en la nube.
+const MUST_CHANGE_PASSWORD = {
+  code: 'MUST_CHANGE_PASSWORD',
+  message: 'Tenés que cambiar tu contraseña antes de entrar. Hacelo cuando haya internet.'
+};
 
 function runtimePayload(hub) {
   return {
@@ -69,6 +75,9 @@ function requireOperator(hub, token) {
       }
     };
   }
+  if (op.mustChangePassword === true) {
+    return { error: { status: 401, body: MUST_CHANGE_PASSWORD } };
+  }
   return { op };
 }
 
@@ -96,6 +105,7 @@ async function login(hub, limiter, req, body) {
     return { status: 400, body: { message: 'Credenciales inválidas' } };
   }
   limiter.clear(username, ip);
+  if (op.mustChangePassword === true) return { status: 403, body: MUST_CHANGE_PASSWORD };
   return { status: 200, body: { token: signOperatorToken(hub.edge.db, op, hub.now()), user: publicUser(op) } };
 }
 
@@ -223,7 +233,7 @@ class LanApi {
       const auth = requireOperator(this.hub, token);
       if (auth.error) return fail(auth.error.status, auth.error.body);
       if (!this.hub.bus) this.hub.bus = new EventEmitter();
-      attachSse(req, res, this.hub, headers);
+      attachSse(req, res, this.hub, headers, () => !requireOperator(this.hub, token).error);
       return undefined;
     }
 
@@ -270,5 +280,6 @@ module.exports = {
   runtimePayload,
   CAPABILITIES,
   UNSUPPORTED,
-  CHANGE_PASSWORD
+  CHANGE_PASSWORD,
+  MUST_CHANGE_PASSWORD
 };
