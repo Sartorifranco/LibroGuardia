@@ -73,14 +73,21 @@ export function AuthProvider({ children }) {
     if (!authToken) {
       throw new Error('No hay sesión activa');
     }
-    await apiFetch('/auth/change-password', {
+    const data = await apiFetch('/auth/change-password', {
       method: 'POST',
       token: authToken,
       body: { currentPassword, newPassword }
     });
-    const user = await refreshCurrentUser();
-    return user;
-  }, [authToken, refreshCurrentUser]);
+    // El token anterior deja de valer al cambiar la clave: seguir con el nuevo.
+    const nextToken = data?.token || authToken;
+    const me = await apiFetch('/auth/me', { token: nextToken });
+    if (data?.token) {
+      setAuthToken(data.token);
+      localStorage.setItem('authToken', data.token);
+    }
+    setCurrentUser(me.user);
+    return me.user;
+  }, [authToken]);
 
   useEffect(() => {
     let cancelled = false;

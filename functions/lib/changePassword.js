@@ -101,6 +101,8 @@ const changeOwnPassword = async ({
   return {
     id: userId,
     username,
+    role: user.role,
+    customPermissions: Array.isArray(user.permissions) ? user.permissions : [],
     mustChangePassword: false,
     passwordVersion
   };

@@ -21,6 +21,10 @@ const CAPABILITIES = ['auth', 'doors', 'open', 'entries', 'alarms', 'live', 'sca
 
 const UNSUPPORTED = { code: 'EDGE_UNSUPPORTED', message: 'Disponible solo con internet' };
 const CHANGE_PASSWORD = { code: 'EDGE_UNSUPPORTED', message: 'Cambiá tu contraseña cuando haya internet' };
+const PASSWORD_CHANGE_REQUIRED = {
+  code: 'PASSWORD_CHANGE_REQUIRED',
+  message: 'Antes de entrar tenés que cambiar tu contraseña. Hacelo cuando haya internet.'
+};
 
 function runtimePayload(hub) {
   return {
@@ -69,6 +73,9 @@ function requireOperator(hub, token) {
       }
     };
   }
+  if (op.mustChangePassword === true) {
+    return { error: { status: 403, body: PASSWORD_CHANGE_REQUIRED } };
+  }
   return { op };
 }
 
@@ -96,6 +103,9 @@ async function login(hub, limiter, req, body) {
     return { status: 400, body: { message: 'Credenciales inválidas' } };
   }
   limiter.clear(username, ip);
+  if (op.mustChangePassword === true) {
+    return { status: 403, body: PASSWORD_CHANGE_REQUIRED };
+  }
   return { status: 200, body: { token: signOperatorToken(hub.edge.db, op, hub.now()), user: publicUser(op) } };
 }
 
