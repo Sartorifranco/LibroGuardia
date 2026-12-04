@@ -742,7 +742,19 @@ const triggerAccessIfAuthorized = async ({
   }
 };
 
-const processKioskScan = async ({ rawData, username, doorId = null, readerId = 'default' }) =>
+/**
+ * `allowedDoorIds` (Set|array|null): puertas que puede operar quien llama; null = sin límite.
+ * Se valida contra la puerta ya resuelta, antes de decidir o registrar nada.
+ * `exposeLocalRelay`: si es false, en modo local no se devuelven los datos del relé.
+ */
+const processKioskScan = async ({
+  rawData,
+  username,
+  doorId = null,
+  readerId = 'default',
+  allowedDoorIds = null,
+  exposeLocalRelay = true
+}) =>
   runWithKioskProfile({ doorId, readerId, username }, async () => {
   const { openDoor, resolveDoorContext, buildRelayConfigForDoor } = require('./doorController');
   const { resolveScanContext } = require('./lib/accessAuthMethods');
@@ -761,6 +773,18 @@ const processKioskScan = async ({ rawData, username, doorId = null, readerId = '
     getAccessControlConfig()
   ]);
   profileMark('kiosk.doorContext+accessConfig');
+  if (allowedDoorIds != null) {
+    const allowed = allowedDoorIds instanceof Set
+      ? allowedDoorIds
+      : new Set(Array.isArray(allowedDoorIds) ? allowedDoorIds.map((d) => String(d || '').trim()) : []);
+    if (!allowed.has(String(door.id || '').trim())) {
+      profileFinish({ ok: false, reason: 'door_not_linked' });
+      const error = new Error('Esta estación no tiene vinculada esa puerta.');
+      error.status = 403;
+      error.code = 'door_not_linked';
+      throw error;
+    }
+  }
   const scan = await resolveScanContext({ rawData: effectiveRawData, door });
   profileMark('kiosk.resolveScanContext');
 
@@ -1012,8 +1036,10 @@ const processKioskScan = async ({ rawData, username, doorId = null, readerId = '
     // MODO LOCAL: la nube NO dispara el relé. Sólo confirma autorización y
     // devuelve los datos de conexión para que el bridge de la puerta lo abra
     // directo por la LAN (sin túnel público). El disparo físico ocurre allá.
-    const relayConfig = buildRelayConfigForDoor(door, config);
-    responsePayload.localRelay = buildLocalRelayPayload(relayConfig);
+    if (exposeLocalRelay) {
+      const relayConfig = buildRelayConfigForDoor(door, config);
+      responsePayload.localRelay = buildLocalRelayPayload(relayConfig);
+    }
     responsePayload.relayTriggered = false;
     logAccessEvent({
       type: 'authorized',

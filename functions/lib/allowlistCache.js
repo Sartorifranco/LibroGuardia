@@ -65,6 +65,10 @@ const inputsMatch = (meta, dataVer) => (
 
 /**
  * Resuelve allowlist con skip barato cuando el cliente ya tiene la versión vigente.
+ *
+ * `options.allowedDoorIds`: puertas vinculadas al usuario que llama
+ * (lectores.listDoorIdsForKioskUser). Si viene y la puerta no está, 403 sin leer
+ * ni escribir nada: la respuesta trae el padrón y los datos del relé.
  * @returns {Promise<object>} allowlist completa o { unchanged: true, version, dateBucket, count }
  */
 const resolveDoorAllowlist = async (doorId, options = {}) => {
@@ -73,6 +77,17 @@ const resolveDoorAllowlist = async (doorId, options = {}) => {
     const err = new Error('doorId requerido');
     err.status = 400;
     throw err;
+  }
+  if (options.allowedDoorIds !== undefined) {
+    const allowed = options.allowedDoorIds instanceof Set
+      ? options.allowedDoorIds
+      : new Set(Array.isArray(options.allowedDoorIds) ? options.allowedDoorIds.map((d) => String(d || '').trim()) : []);
+    if (!allowed.has(id)) {
+      const err = new Error('Esta estación no tiene vinculada esa puerta.');
+      err.status = 403;
+      err.code = 'door_not_linked';
+      throw err;
+    }
   }
 
   const force = options.force === true
