@@ -21,7 +21,14 @@
 const crypto = require('crypto');
 const { db, FieldValue, Timestamp } = require('../firestore');
 const { getArgentinaDateParts } = require('./normalize');
-const { DEVICES_COLLECTION, httpError, toMillis, appendDeviceLog } = require('./devices');
+const {
+  DEVICES_COLLECTION,
+  httpError,
+  toMillis,
+  appendDeviceLog,
+  assertDeviceStillAuthorized,
+  deviceIdentityFromRecord
+} = require('./devices');
 const { problemSignature, problemLabels, CLOCK_SKEW_MS } = require('./deviceHealth');
 
 const MAX_EVENTS_PER_BATCH = 200;
@@ -325,43 +332,16 @@ const notifyCriticalAlarm = (notifySafe, ev, alarm) => {
   return true;
 };
 
-/**
- * Ingesta de un lote del hub.
- * @returns {Promise<{ackHubSeq:number, duplicate:boolean, journalId:string, entries:number, alarms:number, notified:number, visitas:number}>}
- */
-const ingestEventBatch = async ({ siteId, hubId, body = {}, notifySafe = null, now = Date.now() }) => {
-  if (body.hubId != null && String(body.hubId) !== String(hubId)) {
-    throw httpError(403, 'hubId no coincide con el equipo autenticado', 'HUB_MISMATCH');
+/** Las escrituras en nombre del hub exigen la identidad que autorizó el pedido (devices.authorizeDevice). */
+const requireBoundHub = (device, { siteId, hubId }) => {
+  if (!device || device.kind !== 'hub' || String(device.id) !== String(hubId) || String(device.siteId) !== String(siteId)) {
+    throw httpError(401, 'Credenciales de equipo inválidas', 'INVALID_DEVICE');
   }
-  const events = Array.isArray(body.events) ? body.events : null;
-  if (!events || !events.length) throw httpError(400, 'Falta events');
-  if (events.length > MAX_EVENTS_PER_BATCH) throw httpError(400, `Máximo ${MAX_EVENTS_PER_BATCH} eventos por lote`);
-  const hubSeqFrom = Number(body.hubSeqFrom);
-  const hubSeqTo = Number(body.hubSeqTo);
-  if (!isPositiveInt(hubSeqFrom) || !isPositiveInt(hubSeqTo) || hubSeqTo < hubSeqFrom) {
-    throw httpError(400, 'hubSeqFrom/hubSeqTo inválidos');
-  }
-  const normalized = events.map(normalizeEvent);
-  const journalId = journalDocId({ hubId, hubSeqFrom, firstTs: normalized[0].ts });
-  const site = siteRef(siteId);
-  const journalRef = site.collection('journal').doc(journalId);
+};
 
-  // Única lectura del lote: ¿ya se procesó? (reintento del hub tras perder el ack)
-  const existing = await journalRef.get();
-  if (existing.exists) {
-    const data = existing.data() || {};
-    return {
-      ackHubSeq: Number(data.hubSeqTo),
-      duplicate: true,
-      journalId,
-      entries: 0,
-      alarms: 0,
-      notified: 0
-    };
-  }
-
-  const batch = db.batch();
-  batch.set(journalRef, {
+/** Escrituras de un lote nuevo (journal, alarmas, entries, status/hub) sobre `writer` (tx o batch). */
+const writeEventBatch = (writer, { site, siteId, hubId, journalRef, journalId, normalized, hubSeqFrom, hubSeqTo, now }) => {
+  writer.set(journalRef, {
     siteId,
     hubId,
     hubSeqFrom,
@@ -379,19 +359,19 @@ const ingestEventBatch = async ({ siteId, hubId, body = {}, notifySafe = null, n
   normalized.forEach((ev) => {
     if (alarmTypeOf(ev)) {
       const alarm = buildAlarmDoc(ev, { siteId, hubId });
-      batch.set(site.collection('alarms').doc(alarmIdFor(ev, hubId)), alarm, { merge: true });
+      writer.set(site.collection('alarms').doc(alarmIdFor(ev, hubId)), alarm, { merge: true });
       alarms.push({ ev, alarm });
       return;
     }
     if (isGrantedMovement(ev)) {
       // Id determinístico: aun con dos lotes concurrentes iguales no se duplica el libro.
       const entryId = `edge_${safeIdPart(hubId)}_${safeIdPart(ev.id)}`;
-      batch.set(db.collection('entries').doc(entryId), buildEntryDoc(ev, { siteId, hubId }));
+      writer.set(db.collection('entries').doc(entryId), buildEntryDoc(ev, { siteId, hubId }));
       entries += 1;
     }
   });
 
-  batch.set(site.collection('status').doc('hub'), {
+  writer.set(site.collection('status').doc('hub'), {
     hubId,
     ackHubSeq: hubSeqTo,
     lastSeenAt: now,
@@ -399,7 +379,53 @@ const ingestEventBatch = async ({ siteId, hubId, body = {}, notifySafe = null, n
     lastJournalId: journalId
   }, { merge: true });
 
-  await batch.commit();
+  return { entries, alarms };
+};
+
+/**
+ * Ingesta de un lote del hub. `device` es la identidad que autorizó el pedido; el lote solo se
+ * escribe si sigue igual dentro de la misma transacción.
+ * @returns {Promise<{ackHubSeq:number, duplicate:boolean, journalId:string, entries:number, alarms:number, notified:number, visitas:number}>}
+ */
+const ingestEventBatch = async ({ siteId, hubId, device, body = {}, notifySafe = null, now = Date.now() }) => {
+  requireBoundHub(device, { siteId, hubId });
+  if (body.hubId != null && String(body.hubId) !== String(hubId)) {
+    throw httpError(403, 'hubId no coincide con el equipo autenticado', 'HUB_MISMATCH');
+  }
+  const events = Array.isArray(body.events) ? body.events : null;
+  if (!events || !events.length) throw httpError(400, 'Falta events');
+  if (events.length > MAX_EVENTS_PER_BATCH) throw httpError(400, `Máximo ${MAX_EVENTS_PER_BATCH} eventos por lote`);
+  const hubSeqFrom = Number(body.hubSeqFrom);
+  const hubSeqTo = Number(body.hubSeqTo);
+  if (!isPositiveInt(hubSeqFrom) || !isPositiveInt(hubSeqTo) || hubSeqTo < hubSeqFrom) {
+    throw httpError(400, 'hubSeqFrom/hubSeqTo inválidos');
+  }
+  const normalized = events.map(normalizeEvent);
+  const journalId = journalDocId({ hubId, hubSeqFrom, firstTs: normalized[0].ts });
+  const site = siteRef(siteId);
+  const journalRef = site.collection('journal').doc(journalId);
+
+  // Lecturas del lote: el equipo sigue autorizado y ¿ya se procesó? (reintento tras perder el ack)
+  const committed = await db.runTransaction(async (tx) => {
+    await assertDeviceStillAuthorized(tx, device);
+    const existing = await tx.get(journalRef);
+    if (existing.exists) {
+      const data = existing.data() || {};
+      return {
+        duplicate: {
+          ackHubSeq: Number(data.hubSeqTo),
+          duplicate: true,
+          journalId,
+          entries: 0,
+          alarms: 0,
+          notified: 0
+        }
+      };
+    }
+    return writeEventBatch(tx, { site, siteId, hubId, journalRef, journalId, normalized, hubSeqFrom, hubSeqTo, now });
+  });
+  if (committed.duplicate) return committed.duplicate;
+  const { entries, alarms } = committed;
 
   let notified = 0;
   alarms.forEach(({ ev, alarm }) => {
@@ -519,12 +545,23 @@ const applyReportedControllers = async ({ hubData, hubId, siteId, reported, now 
  * desde la última escritura. El hub además publica `sites/{s}.lanUrl` si cambió y el
  * estado de sus controladores (`controllers`, ver applyReportedControllers).
  */
-const recordHeartbeat = async ({ deviceId, siteId, deviceKind, body = {}, now = Date.now() }) => {
+const recordHeartbeat = async ({
+  deviceId, siteId, deviceKind, device = null, record = null, body = {}, now = Date.now()
+}) => {
+  if (device && (String(device.id) !== String(deviceId) || String(device.siteId) !== String(siteId)
+    || device.kind !== deviceKind)) {
+    throw httpError(401, 'Credenciales de equipo inválidas', 'INVALID_DEVICE');
+  }
   const ref = db.collection(DEVICES_COLLECTION).doc(String(deviceId));
-  const snap = await ref.get();
-  if (!snap.exists) throw httpError(401, 'Equipo no encontrado', 'INVALID_DEVICE');
-  const d = snap.data() || {};
+  // `record` = el doc que ya leyó la autorización del pedido (devices.authorizeDevice).
+  let d = device ? record : null;
+  if (!d) {
+    const snap = await ref.get();
+    if (!snap.exists) throw httpError(401, 'Equipo no encontrado', 'INVALID_DEVICE');
+    d = snap.data() || {};
+  }
   if (d.status !== 'active') throw httpError(401, 'Equipo revocado o reemplazado', 'DEVICE_REVOKED');
+  if (device) deviceIdentityFromRecord(ref.id, d, device);
 
   const configVersionApplied = body.configVersionApplied == null ? null : Number(body.configVersionApplied);
   const checks = body.checks && typeof body.checks === 'object' ? JSON.parse(JSON.stringify(body.checks)) : null;
@@ -705,13 +742,15 @@ const normalizeCommandResult = (body = {}) => {
  * descuenta el contador; un resultado tardío sobre un 'expired' (vencido por la nube) se guarda
  * una vez (lateResult) sin volver a descontar.
  */
-const recordCommandResult = async ({ siteId, id, hubId, body = {}, now = Date.now() }) => {
+const recordCommandResult = async ({ siteId, id, hubId, device, body = {}, now = Date.now() }) => {
+  requireBoundHub(device, { siteId, hubId });
   const status = String(body.status || '');
   if (!COMMAND_RESULT_STATUSES.includes(status)) {
     throw httpError(400, `status debe ser uno de: ${COMMAND_RESULT_STATUSES.join(', ')}`);
   }
   const ref = commandRef(siteId, id);
   return db.runTransaction(async (tx) => {
+    await assertDeviceStillAuthorized(tx, device);
     const snap = await tx.get(ref);
     if (!snap.exists) throw httpError(404, 'Comando no encontrado');
     const data = snap.data() || {};
@@ -736,11 +775,15 @@ const recordCommandResult = async ({ siteId, id, hubId, body = {}, now = Date.no
 
 const liveRef = (siteId) => siteRef(siteId).collection('live').doc('summary');
 
-const writeLiveSummary = async ({ siteId, hubId, body = {}, now = Date.now() }) => {
+const writeLiveSummary = async ({ siteId, hubId, device, body = {}, now = Date.now() }) => {
+  requireBoundHub(device, { siteId, hubId });
   const summary = body && typeof body === 'object' ? (body.summary ?? body) : {};
   const json = JSON.stringify(summary);
   if (Buffer.byteLength(json) > MAX_LIVE_SUMMARY_BYTES) throw httpError(413, 'live/summary demasiado grande');
-  await liveRef(siteId).set({ summary: JSON.parse(json), hubId, updatedAt: now });
+  await db.runTransaction(async (tx) => {
+    await assertDeviceStillAuthorized(tx, device);
+    tx.set(liveRef(siteId), { summary: JSON.parse(json), hubId, updatedAt: now });
+  });
   return { ok: true, updatedAt: now };
 };
 

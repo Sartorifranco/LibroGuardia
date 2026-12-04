@@ -91,9 +91,11 @@ const withHealth = (device, versions, now = Date.now()) => ({
 
 /**
  * JWT de equipo. Rechaza tokens de usuario (sin kind:'device') y, si se pide, otros tipos de equipo.
+ * La firma no alcanza: el equipo tiene que seguir activo (ver devices.authorizeDevice) y
+ * `req.device` sale del registro del equipo.
  * @param {Array<'hub'|'controller'>} [kinds]
  */
-const deviceAuth = (kinds = null) => (req, res, next) => {
+const deviceAuth = (kinds = null) => async (req, res, next) => {
   const token = req.header('Authorization')?.replace('Bearer ', '');
   if (!token) return res.status(401).json({ message: 'Falta token de equipo', code: 'DEVICE_TOKEN_REQUIRED' });
   let secret;
@@ -114,7 +116,18 @@ const deviceAuth = (kinds = null) => (req, res, next) => {
   if (kinds && !kinds.includes(payload.deviceKind)) {
     return res.status(403).json({ message: 'Operación no permitida para este tipo de equipo', code: 'DEVICE_KIND_FORBIDDEN' });
   }
-  req.device = { id: String(payload.sub), siteId: String(payload.siteId), kind: payload.deviceKind };
+  try {
+    const { device, record } = await devices.authorizeDevice({
+      deviceId: payload.sub,
+      siteId: payload.siteId,
+      kind: payload.deviceKind,
+      tokenVersion: payload.tv
+    });
+    req.device = device;
+    req.deviceRecord = record;
+  } catch (err) {
+    return sendRouteError(res, err, 'Error al validar el equipo');
+  }
   return next();
 };
 
@@ -376,6 +389,7 @@ router.post('/api/edge/v1/events', hubOnly, async (req, res) => {
     const result = await edge.ingestEventBatch({
       siteId: req.device.siteId,
       hubId: req.device.id,
+      device: req.device,
       body: req.body || {},
       notifySafe
     });
@@ -391,6 +405,8 @@ router.post('/api/edge/v1/heartbeat', anyDevice, async (req, res) => {
       deviceId: req.device.id,
       siteId: req.device.siteId,
       deviceKind: req.device.kind,
+      device: req.device,
+      record: req.deviceRecord,
       body: req.body || {}
     }));
   } catch (err) {
@@ -400,7 +416,12 @@ router.post('/api/edge/v1/heartbeat', anyDevice, async (req, res) => {
 
 router.post('/api/edge/v1/live', hubOnly, async (req, res) => {
   try {
-    res.json(await edge.writeLiveSummary({ siteId: req.device.siteId, hubId: req.device.id, body: req.body || {} }));
+    res.json(await edge.writeLiveSummary({
+      siteId: req.device.siteId,
+      hubId: req.device.id,
+      device: req.device,
+      body: req.body || {}
+    }));
   } catch (err) {
     sendRouteError(res, err, 'Error al publicar el resumen en vivo');
   }
@@ -540,6 +561,7 @@ router.post('/api/edge/v1/commands/:id/result', hubOnly, async (req, res) => {
       siteId: req.device.siteId,
       id: req.params.id,
       hubId: req.device.id,
+      device: req.device,
       body: req.body || {}
     });
     res.json({ command });
