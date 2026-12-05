@@ -133,33 +133,73 @@ const resolveEmpresa = async ({ empresaId, companyName }) => {
   return { id: id || null, nombre: '' };
 };
 
+const cleanDoorIds = (value) => [...new Set(
+  (Array.isArray(value) ? value : []).map((id) => String(id || '').trim()).filter(Boolean)
+)];
+
+const loadDestinoById = async (destinoId) => {
+  const id = String(destinoId || '').trim();
+  if (!id) return null;
+  const snap = await db.collection('destinos').doc(id).get();
+  if (!snap.exists || snap.data()?.activo === false) return null;
+  const data = snap.data() || {};
+  return { id: snap.id, nombre: String(data.nombre || '').trim(), doorIds: cleanDoorIds(data.doorIds) };
+};
+
+const findDestinoByName = async (name) => {
+  const wanted = String(name || '').trim().toLowerCase();
+  if (!wanted) return null;
+  const snap = await db.collection('destinos').limit(PAGE_MAX).get();
+  const match = snap.docs.find((doc) => {
+    const data = doc.data() || {};
+    if (data.activo === false) return false;
+    return String(data.nombre || '').trim().toLowerCase() === wanted;
+  });
+  if (!match) return null;
+  const data = match.data() || {};
+  return { id: match.id, nombre: String(data.nombre || '').trim(), doorIds: cleanDoorIds(data.doorIds) };
+};
+
+/**
+ * Las puertas salen siempre del destino. Quien pide puede achicar la lista,
+ * nunca agregar puertas que el destino no tiene.
+ */
 const resolvePuertas = async ({ destinoId, destinationName, puertas }) => {
-  let doorIds = Array.isArray(puertas) ? puertas.map((id) => String(id || '').trim()).filter(Boolean) : [];
+  const requested = cleanDoorIds(puertas);
   let destinoNombre = String(destinationName || '').trim();
-  let resolvedDestinoId = String(destinoId || '').trim() || null;
-  if (resolvedDestinoId) {
-    const snap = await db.collection('destinos').doc(resolvedDestinoId).get();
-    if (!snap.exists || snap.data()?.activo === false) {
-      throw httpError(400, 'Ese destino no está disponible.');
-    }
-    const data = snap.data() || {};
-    destinoNombre = String(data.nombre || destinoNombre).trim();
-    if (!doorIds.length) doorIds = (data.doorIds || []).map((id) => String(id)).filter(Boolean);
-  } else if (destinoNombre && !doorIds.length) {
-    const snap = await db.collection('destinos').limit(PAGE_MAX).get();
-    const match = snap.docs.find((doc) => {
-      const data = doc.data() || {};
-      if (data.activo === false) return false;
-      return String(data.nombre || '').trim().toLowerCase() === destinoNombre.toLowerCase();
-    });
-    if (match) {
-      const data = match.data() || {};
-      resolvedDestinoId = match.id;
-      destinoNombre = String(data.nombre || destinoNombre).trim();
-      doorIds = (data.doorIds || []).map((id) => String(id)).filter(Boolean);
-    }
+  let destino = null;
+  if (String(destinoId || '').trim()) {
+    destino = await loadDestinoById(destinoId);
+    if (!destino) throw httpError(400, 'Ese destino no está disponible.');
+  } else if (destinoNombre) {
+    destino = await findDestinoByName(destinoNombre);
   }
-  return { doorIds, destinoId: resolvedDestinoId, destinoNombre };
+  if (!destino) {
+    if (requested.length) {
+      throw httpError(400, 'Para elegir puertas, elegí un destino de la lista.');
+    }
+    return { doorIds: [], destinoId: null, destinoNombre };
+  }
+  const delDestino = new Set(destino.doorIds);
+  if (requested.some((id) => !delDestino.has(id))) {
+    throw httpError(400, 'Hay puertas que no son del destino elegido. Elegí solo puertas de ese destino.');
+  }
+  return {
+    doorIds: requested.length ? requested : destino.doorIds,
+    destinoId: destino.id,
+    destinoNombre: destino.nombre || destinoNombre
+  };
+};
+
+/** Puertas a conceder al aprobar: lo pedido que el destino todavía tiene. */
+const doorsForGrant = async (data) => {
+  if (!String(data.destinoId || '').trim()) return [];
+  const destino = await loadDestinoById(data.destinoId);
+  if (!destino) {
+    throw httpError(400, 'El destino de esta solicitud ya no está disponible. Rechazala y pedí una nueva.');
+  }
+  const delDestino = new Set(destino.doorIds);
+  return cleanDoorIds(data.puertas).filter((id) => delDestino.has(id));
 };
 
 const userMayApprove = (userData) => {
@@ -431,6 +471,7 @@ const notifyDecision = async (data, estado) => {
 
 const grantOnApprove = async (data) => {
   const persona = data.persona || {};
+  const puertas = await doorsForGrant(data);
   const person = await resolveOrCreatePerson({
     name: persona.name,
     idNumber: persona.dni,
@@ -453,7 +494,7 @@ const grantOnApprove = async (data) => {
       motivo: data.motivo || '',
       destinoId: data.destinoId || null,
       destinoNombre: data.destinoNombre || '',
-      allowedDoorIds: data.puertas || [],
+      allowedDoorIds: puertas,
       empresaId: data.empresaId || null,
       empresaNombre: data.empresaNombre || '',
       estado: 'autorizada',
@@ -488,7 +529,7 @@ const grantOnApprove = async (data) => {
   });
   const ref = await db.collection('authorizations').add({
     ...record,
-    allowedDoorIds: data.puertas || [],
+    allowedDoorIds: puertas,
     accessRequestId: data.id,
     createdAt: FieldValue.serverTimestamp()
   });
