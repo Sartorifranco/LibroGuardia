@@ -253,6 +253,55 @@ function verifyHead(head, keys) {
   return verifyString(pub, headSigningText(head), head.sig);
 }
 
+// ─────────────────────────── Acuse del hub ───────────────────────────
+//
+// Respuesta a POST /edge/events — headers:
+//   x-mss-device  id del hub que firma
+//   x-mss-time    hora del hub (ms), opcional
+//   x-mss-sig     base64( Ed25519( `ACK\n${hubDeviceId}\n${controllerDeviceId}\n${ackSeq}\n${timeMs}` ) )
+// ackSeq: entero ≥ 0 (0 = no confirma nada); timeMs vacío si el hub no afirma hora.
+
+const ACK_TIME_RE = /^[1-9][0-9]{0,15}$/;
+
+function ackSigningText({ hubDeviceId, controllerDeviceId, ackSeq, timeMs }) {
+  const time = timeMs === undefined || timeMs === null || timeMs === '' ? '' : String(timeMs);
+  return `ACK\n${hubDeviceId}\n${controllerDeviceId}\n${ackSeq}\n${time}`;
+}
+
+/** Headers del acuse firmado por el hub. */
+function signAck({ privateKey, hubDeviceId, controllerDeviceId, ackSeq = 0, timeMs = null }) {
+  const seq = Number(ackSeq) || 0;
+  if (!Number.isSafeInteger(seq) || seq < 0) throw new TypeError('signAck: ackSeq inválido');
+  const time = timeMs === null || timeMs === undefined ? '' : String(Math.round(Number(timeMs)));
+  if (time && !ACK_TIME_RE.test(time)) throw new TypeError('signAck: timeMs inválido');
+  const headers = {
+    [HEADERS.device]: String(hubDeviceId),
+    [HEADERS.sig]: signString(privateKey, ackSigningText({ hubDeviceId, controllerDeviceId, ackSeq: seq, timeMs: time }))
+  };
+  if (time) headers[TIME_HEADER] = time;
+  return headers;
+}
+
+/**
+ * Verifica el acuse del hub para `ackSeq` (el que trae el cuerpo). Nunca lanza.
+ * @returns {{ok:true, ackSeq:number, timeMs:number|null} | {ok:false, code:string}}
+ */
+function verifyAck({ headers, publicKey, hubDeviceId, controllerDeviceId, ackSeq }) {
+  const fail = (code) => ({ ok: false, code });
+  if (!publicKey || !hubDeviceId || !controllerDeviceId) return fail('ACK_NO_KEY');
+  if (!Number.isSafeInteger(ackSeq) || ackSeq < 0) return fail('ACK_BAD_SEQ');
+  const device = headerOf(headers, HEADERS.device);
+  const sig = headerOf(headers, HEADERS.sig);
+  if (!device || !sig) return fail('ACK_SIG_MISSING');
+  if (String(device) !== String(hubDeviceId)) return fail('ACK_WRONG_HUB');
+  const timeRaw = headerOf(headers, TIME_HEADER);
+  const time = timeRaw === undefined || timeRaw === null || timeRaw === '' ? '' : String(timeRaw);
+  if (time && !ACK_TIME_RE.test(time)) return fail('ACK_BAD_TIME');
+  const text = ackSigningText({ hubDeviceId, controllerDeviceId, ackSeq, timeMs: time });
+  if (!verifyString(publicKey, text, String(sig))) return fail('ACK_SIG_INVALID');
+  return { ok: true, ackSeq, timeMs: time ? Number(time) : null };
+}
+
 // ─────────────────────────── Cliente HTTP firmado ───────────────────────────
 
 /** Hora del servidor en ms: `x-mss-time` o, si falta, el header estándar `Date` (+500 ms, resolución 1 s). */
@@ -325,6 +374,9 @@ module.exports = {
   headSigningText,
   signHead,
   verifyHead,
+  ackSigningText,
+  signAck,
+  verifyAck,
   serverTimeFrom,
   signedFetch
 };

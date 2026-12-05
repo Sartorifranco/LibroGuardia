@@ -64,7 +64,8 @@ class Controller {
     this.edge = edge;
     this.privateKeyPem = privateKeyPem;
     this.hub = hub || new HubClient({
-      url: config.hub.url, deviceId: config.deviceId, privateKey: privateKeyPem, clock: this.edgeClock, timeoutMs: config.hub.timeoutMs
+      url: config.hub.url, deviceId: config.deviceId, privateKey: privateKeyPem, clock: this.edgeClock, timeoutMs: config.hub.timeoutMs,
+      hubDeviceId: config.hub.deviceId, hubPublicKey: config.hub.publicKey
     });
     this.driverDeps = driverDeps;
     this.doors = new Map(); // id → {cfg, runner, output, input, readers}
