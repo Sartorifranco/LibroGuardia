@@ -1,5 +1,6 @@
 import {
   apiFetch,
+  COOKIE_SESSION,
   FORBIDDEN_MESSAGE,
   resetSessionExpiryFlag,
   setSessionExpiredHandler
@@ -82,6 +83,12 @@ describe('apiFetch sesión', () => {
 
     expect(onExpired).toHaveBeenCalled();
     expect(localStorage.getItem('authToken')).toBeNull();
+  });
+
+  test('con la sesión por cookie del hub no manda Authorization', async () => {
+    global.fetch.mockResolvedValue(jsonResponse(200, { ok: true }));
+    await apiFetch('/guard/doors', { token: COOKIE_SESSION });
+    expect(global.fetch.mock.calls[0][1].headers.Authorization).toBeUndefined();
   });
 });
 

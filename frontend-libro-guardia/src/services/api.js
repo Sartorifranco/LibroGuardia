@@ -5,6 +5,12 @@
 
 export const API_BASE_URL = process.env.REACT_APP_API_BASE_URL || '/api';
 
+/**
+ * Marca de sesión del hub de planta: la sesión real es una cookie HttpOnly que el navegador
+ * manda solo. Se guarda en lugar del token para saber que hay sesión, y nunca va como Bearer.
+ */
+export const COOKIE_SESSION = 'cookie-session';
+
 export const SESSION_EXPIRED_MESSAGE = 'Tu sesión expiró. Iniciá sesión de nuevo.';
 export const FORBIDDEN_MESSAGE = 'No tenés permiso para hacer esto.';
 export const NETWORK_ERROR_MESSAGE = 'No se pudo conectar con el servidor. Revisá tu conexión a internet.';
@@ -115,7 +121,7 @@ async function requestApi(path, options = {}) {
   if (body !== undefined && !isFormData && !headers['Content-Type']) {
     headers['Content-Type'] = 'application/json';
   }
-  if (token) {
+  if (token && token !== COOKIE_SESSION) {
     headers.Authorization = `Bearer ${token}`;
   }
   // Evitar HTML cacheado del SPA cuando /api/** quedó mal rewriteado en Hosting.

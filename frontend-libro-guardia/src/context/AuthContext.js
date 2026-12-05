@@ -8,6 +8,7 @@ import React, {
 } from 'react';
 import {
   apiFetch,
+  COOKIE_SESSION,
   resetSessionExpiryFlag,
   setSessionExpiredHandler
 } from '../services/api';
@@ -28,10 +29,15 @@ export function AuthProvider({ children }) {
 
   const logout = useCallback(() => {
     setAuthToken(null);
+    let stored = null;
     try {
+      stored = localStorage.getItem('authToken');
       localStorage.removeItem('authToken');
     } catch {
       // ignore
+    }
+    if (stored === COOKIE_SESSION) {
+      apiFetch('/auth/logout', { method: 'POST', token: null, skipSessionExpiry: true }).catch(() => {});
     }
     setCurrentUser(null);
     setSystemRoles([]);
@@ -56,8 +62,9 @@ export function AuthProvider({ children }) {
       }
     });
     resetSessionExpiryFlag();
-    setAuthToken(data.token);
-    localStorage.setItem('authToken', data.token);
+    const token = data.token || (data.cookieSession ? COOKIE_SESSION : null);
+    setAuthToken(token);
+    localStorage.setItem('authToken', token);
     setCurrentUser(data.user);
     return data.user;
   }, []);
