@@ -73,7 +73,6 @@ describe('controlador ⇄ hub real (HTTP firmado)', { skip }, () => {
     assert.equal(built.hub.configSync.configVersion(), 1);
     assert.ok(await waitFor(() => t.edge.chunks.configVersion() === 1), 'el controlador aplicó v1 tras el notify');
     await t.controller.configSync.running;
-    assert.equal(t.controller.edgeClock.sampledAt !== null, true, 'tomó la hora del hub (header Date)');
   });
 
   it('decide local, empuja eventos al hub y el hub confirma por seq', async () => {
@@ -82,6 +81,7 @@ describe('controlador ⇄ hub real (HTTP firmado)', { skip }, () => {
     const push = await t.controller.pusher.pushOnce();
     assert.equal(push.ok, true, push.error);
     assert.equal(t.edge.journal.stats().pending, 0);
+    assert.equal(t.controller.edgeClock.sampledAt !== null, true, 'tomó la hora firmada del acuse del hub');
     const row = built.hub.edge.journal.get(r.eventId);
     assert.ok(row, 'el evento está en el hub con el mismo id');
     assert.equal(row.decision, 'grant');

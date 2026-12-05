@@ -16,6 +16,7 @@ const fs = require('fs');
 const path = require('path');
 const { EventEmitter } = require('events');
 const { openEdgeDb } = require('../lib/db');
+const { signAck } = require('../lib/lanSign');
 const { privateKeyFrom } = require('./keys');
 const { SecretStore } = require('./secretStore');
 const { CloudClient } = require('./cloudClient');
@@ -194,6 +195,13 @@ class Hub {
       }
     }
     return { ackSeq: res.ackSeqByDevice[deviceId] ?? null, inserted: res.inserted, duplicates: res.duplicates };
+  }
+
+  /** Headers del acuse firmado para la respuesta a POST /edge/events (el controlador no confirma sin esto). */
+  signAck(controllerDeviceId, ackSeq) {
+    return signAck({
+      privateKey: this.privateKey, hubDeviceId: this.deviceId, controllerDeviceId, ackSeq: Number(ackSeq) || 0, timeMs: this.now()
+    });
   }
 
   async heartbeat() {

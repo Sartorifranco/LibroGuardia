@@ -5,6 +5,7 @@
  *
  * Para controladores (requests firmadas Ed25519, solo equipos de la allowlist):
  *   POST /edge/events           { deviceId, events:[{id, seq, ...}], configVersionApplied? } → { ackSeq }
+ *                               con acuse firmado por el hub (lanSign.signAck: x-mss-device, x-mss-time, x-mss-sig)
  *   GET  /edge/config/head      → head firmado por la nube (el último aplicado)
  *   GET  /edge/config/chunks?names=a,b → { chunks:{ name:{v, hash, body} } }
  * Público en la LAN:
@@ -27,9 +28,14 @@ const MIME = {
   '.txt': 'text/plain; charset=utf-8', '.map': 'application/json; charset=utf-8', '.webmanifest': 'application/manifest+json'
 };
 
-function sendJson(res, status, obj) {
+function sendJson(res, status, obj, extraHeaders = {}) {
   const body = JSON.stringify(obj);
-  res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'content-length': Buffer.byteLength(body) });
+  res.writeHead(status, {
+    ...extraHeaders,
+    'content-type': 'application/json; charset=utf-8',
+    'cache-control': 'no-store',
+    'content-length': Buffer.byteLength(body)
+  });
   res.end(body);
 }
 
@@ -82,7 +88,7 @@ function serveStatic(staticDir, urlPath, res) {
 
 /**
  * @param {{ hub:object, verifier:import('./lanSignCompat').LanVerifier, staticDir?:string|null, log?:object }} opts
- *   hub expone: ingestFromController(deviceId, body) → {ackSeq}, configSync, status()
+ *   hub expone: ingestFromController(deviceId, body) → {ackSeq}, signAck(deviceId, ackSeq) → headers, configSync, status()
  */
 function createLanServer({ hub, verifier, staticDir = null, log = console }) {
   const lanApi = createLanApi(hub);
@@ -102,7 +108,8 @@ function createLanServer({ hub, verifier, staticDir = null, log = console }) {
         try { data = JSON.parse(body.toString('utf8') || '{}'); } catch (_) { return sendJson(res, 400, { code: 'BAD_JSON' }); }
         if (data.deviceId && String(data.deviceId) !== v.deviceId) return sendJson(res, 403, { code: 'DEVICE_MISMATCH' });
         try {
-          return sendJson(res, 200, hub.ingestFromController(v.deviceId, data));
+          const result = hub.ingestFromController(v.deviceId, data);
+          return sendJson(res, 200, result, hub.signAck(v.deviceId, result.ackSeq));
         } catch (err) {
           if (err.code === 'EVENT_INVALID' || err.code === 'DEVICE_MISMATCH') return sendJson(res, 400, { code: err.code, message: err.message });
           throw err;

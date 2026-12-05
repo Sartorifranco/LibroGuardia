@@ -4,7 +4,8 @@
  * Empuje de eventos controlador → hub con ack por seq y backoff exponencial (docs/ETAPA2-DISENO.md §4).
  *
  *  - Lotes de hasta 200 eventos pendientes (journal.pendingBatch) → POST /edge/events.
- *  - El hub responde { ackSeq } (o ackSeqByDevice[deviceId]); se confirma hasta ahí (journal.ack).
+ *  - El hub responde { ackSeq } (o ackSeqByDevice[deviceId]), firmado (HubClient lo verifica); se confirma
+ *    hasta ahí (journal.ack), nunca más allá del mayor seq del lote que se acaba de enviar.
  *    Un ack parcial deja el resto para el próximo envío. Reintentos idempotentes: el id es deviceId:seq.
  *  - Falla → espera 1 s, 2 s, 4 s … hasta 60 s. Con lote vacío se manda igual cada heartbeatMs (heartbeat + estado).
  *  - kick() fuerza un envío ya (evento nuevo), salvo que se esté en backoff.
@@ -49,10 +50,16 @@ class EventPusher {
   async pushOnce() {
     const batch = this.journal.pendingBatch(this.batchSize);
     const events = batch.map(({ acked, hubSeq, ...e }) => e);
+    const maxSentSeq = events.reduce((m, e) => Math.max(m, Number(e.seq) || 0), 0);
     try {
       const res = await this.hub.pushEvents({ deviceId: this.deviceId, events, ...this.extra() });
-      const ackSeq = Number(res && (res.ackSeq ?? (res.ackSeqByDevice && res.ackSeqByDevice[this.deviceId])));
-      if (Number.isFinite(ackSeq) && ackSeq > 0) this.journal.ack(ackSeq);
+      const claimed = Number(res && (res.ackSeq ?? (res.ackSeqByDevice && res.ackSeqByDevice[this.deviceId])));
+      // Solo se confirma lo que salió en este lote: un acuse más alto no cubre filas que el hub no recibió.
+      const ackSeq = Number.isSafeInteger(claimed) && claimed >= 1 && claimed <= maxSentSeq ? claimed : NaN;
+      if (Number.isFinite(ackSeq)) this.journal.ack(ackSeq);
+      else if (Number.isFinite(claimed) && claimed > maxSentSeq) {
+        this.logger.warn('Acuse del hub fuera del lote enviado (se ignora)', { ackSeq: claimed, maxSentSeq });
+      }
       this.failures = 0;
       this.status.lastOkAt = this.clock.now();
       this.status.lastError = null;

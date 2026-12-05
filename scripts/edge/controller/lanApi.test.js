@@ -100,8 +100,9 @@ describe('API LAN del controlador (firmada)', { skip: SKIP }, () => {
 });
 
 describe('HubClient: requests firmadas y desfase de reloj', () => {
-  it('el hub verifica la firma del controlador y su hora corrige el reloj', async () => {
+  it('el hub verifica la firma del controlador y su hora firmada corrige el reloj', async () => {
     const ctlKey = lanSign.generateKeyPair();
+    const hubKey = lanSign.generateKeyPair();
     let skew = 0;
     const seen = [];
     const hubServer = http.createServer((req, res) => {
@@ -113,18 +114,27 @@ describe('HubClient: requests firmadas y desfase de reloj', () => {
           resolveKey: (id) => (id === 'ctl-x' ? ctlKey.publicKeyB64 : null)
         });
         seen.push({ url: req.url, ok: v.ok });
-        res.writeHead(v.ok ? 200 : 401, { 'content-type': 'application/json', 'x-mss-time': String(Date.now() + skew) });
+        const timeMs = Date.now() + skew;
+        const ack = v.ok && req.url === '/edge/events'
+          ? lanSign.signAck({ privateKey: hubKey.privateKeyPem, hubDeviceId: 'hub-x', controllerDeviceId: 'ctl-x', ackSeq: 0, timeMs })
+          : { 'x-mss-time': String(timeMs) };
+        res.writeHead(v.ok ? 200 : 401, { 'content-type': 'application/json', ...ack });
         res.end(JSON.stringify(v.ok ? { head: { version: 1 }, chunks: {}, ackSeq: 0 } : { code: v.code }));
       });
     });
     const port = await listen(hubServer);
     try {
       const clock = new EdgeClock({ trusted: 'auto' });
-      const hub = new HubClient({ url: `http://127.0.0.1:${port}`, deviceId: 'ctl-x', privateKey: ctlKey.privateKeyPem, clock });
+      const hub = new HubClient({
+        url: `http://127.0.0.1:${port}`, deviceId: 'ctl-x', privateKey: ctlKey.privateKeyPem, clock,
+        hubDeviceId: 'hub-x', hubPublicKey: hubKey.publicKeyB64
+      });
       assert.equal(clock.trusted(), false, 'sin muestra todavía');
       await hub.getChunks(['doors', 'ch-01']);
       assert.equal(seen[0].url, '/edge/config/chunks?names=doors%2Cch-01');
       assert.equal(seen[0].ok, true);
+      assert.equal(clock.trusted(), false, 'la hora sin firma de chunks no cuenta');
+      await hub.pushEvents({ deviceId: 'ctl-x', events: [] });
       assert.equal(clock.trusted(), true);
       assert.ok(Math.abs(clock.offsetMs) < 1000);
       skew = 10 * 60 * 1000; // hub 10 min adelantado
