@@ -4,6 +4,7 @@ import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
 import { apiFetch } from '../../services/api';
 import { getEntryTableDisplay } from '../../utils/entryDisplay';
+import { buildCsv } from '../../utils/csvExport';
 import EntryNotes from '../../components/EntryNotes';
 import {
   HISTORIAL_DATE_PRESETS,
@@ -330,10 +331,7 @@ function HistorialPage() {
       const fileBase = `historial_${section.exportName || sectionId}${doorSlug}${originSlug}`;
 
       if (kind === 'csv') {
-        const csvContent = [
-          headers.join(','),
-          ...data.map((row) => row.map((item) => `"${String(item).replace(/"/g, '""')}"`).join(','))
-        ].join('\n');
+        const csvContent = buildCsv(headers, data);
         const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
         const link = document.createElement('a');
         link.href = URL.createObjectURL(blob);
