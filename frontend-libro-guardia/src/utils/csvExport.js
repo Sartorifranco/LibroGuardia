@@ -5,6 +5,7 @@
  * espacios/controles antes) la planilla la puede ejecutar como fórmula. Esas
  * celdas llevan un apóstrofo adelante para que se lean como texto.
  */
+// eslint-disable-next-line no-control-regex
 const FORMULA_START = /^[\s\u0000-\u001f\u00a0\u3000\ufeff]*[=+\-@\uff1d\uff0b\uff0d\uff20]/;
 const CONTROL_START = /^[\t\r\n]/;
 
