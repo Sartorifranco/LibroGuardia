@@ -535,6 +535,19 @@ const listDoorIdsForKioskUser = async (username, { nowMs = Date.now(), bypassCac
 const clearKioskDoorsCache = () => kioskDoorsCache.clear();
 
 /**
+ * true solo si el usuario es una cuenta kiosk (rol kiosk_puerta) y algún lector la usa
+ * como usuarioSistemaId. Que un lector apunte a una cuenta no la vuelve kiosk.
+ * @param {string} username id del doc en `users` (mismo valor que la clave de login)
+ * @param {object} userData datos del doc ya leído de ese usuario
+ */
+const isLinkedKioskUser = async (username, userData) => {
+  const uid = String(username || '').trim().toLowerCase();
+  if (!uid || !userData || userData.role !== KIOSK_ROLE_ID) return false;
+  const snap = await db.collection(LECTORES).where('usuarioSistemaId', '==', uid).limit(1).get();
+  return !snap.empty;
+};
+
+/**
  * Resuelve el doc del lector vinculado al usuario kiosk (mismo criterio que heartbeat).
  */
 const resolveLectorDocForKiosk = async ({
@@ -763,6 +776,7 @@ module.exports = {
   buildConfigForDownload,
   resolveAuthUsername,
   listDoorIdsForKioskUser,
+  isLinkedKioskUser,
   describeEstacionRebind,
   clearKioskDoorsCache,
   touchHeartbeat,

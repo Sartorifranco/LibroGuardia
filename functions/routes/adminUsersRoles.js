@@ -32,6 +32,7 @@ const {
 } = require('../middleware/auth');
 const { clearLoginFailures, isTechnicalAccount } = require('../lib/loginRateLimit');
 const { validateNewPassword } = require('../lib/changePassword');
+const { isLinkedKioskUser } = require('../lib/lectores');
 
 const router = express.Router();
 
@@ -386,7 +387,8 @@ router.put('/api/admin/users/:id', auth, requirePermission('users.edit'), async 
 
 /**
  * Destraba bloqueo por intentos fallidos de login (clearLoginFailures).
- * Permiso: users.edit (usuarios generales) o lectores.manage (kiosk).
+ * Permiso: users.edit sobre un usuario que el actor puede editar (mismo chequeo de rol
+ * que PUT /api/admin/users/:id), o lectores.manage solo para la cuenta kiosk de un lector.
  */
 router.post(
   '/api/admin/users/:id/clear-login-failures',
@@ -395,16 +397,33 @@ router.post(
   async (req, res) => {
     try {
       const id = String(req.params.id || '').trim().toLowerCase();
+      if (!id) {
+        return res.status(404).json({ message: 'Usuario no encontrado' });
+      }
       const userRef = db.collection('users').doc(id);
       const snap = await userRef.get();
       if (!snap.exists) {
         return res.status(404).json({ message: 'Usuario no encontrado' });
       }
-      const username = String(snap.data()?.username || id).trim().toLowerCase();
+      const target = snap.data() || {};
+      const isAdminActor = req.user.role === 'admin';
+      const actorPermissions = Array.isArray(req.userPermissions) ? req.userPermissions : [];
+
+      const canEditTarget = (isAdminActor || actorPermissions.includes('users.edit'))
+        && (await canManageTargetRole(req.user.role, target.role, req.userPermissions));
+      const canUnlockKiosk = !canEditTarget
+        && (isAdminActor || actorPermissions.includes('lectores.manage'))
+        && (await isLinkedKioskUser(id, target));
+      if (!canEditTarget && !canUnlockKiosk) {
+        return res.status(403).json({ message: 'Acceso denegado: no puede destrabar usuarios con ese rol.' });
+      }
+
+      // La clave del bloqueo es el id del doc (lo que usa el login), no un campo editable.
+      const username = id;
       // Cuentas técnicas: limpia también los bloqueos por usuario+IP.
       await clearLoginFailures(db, {
         username,
-        technical: isTechnicalAccount({ username, role: snap.data()?.role })
+        technical: isTechnicalAccount({ username, role: target.role })
       });
       logAdminAction({
         req,

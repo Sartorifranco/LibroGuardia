@@ -25,7 +25,8 @@ const {
   resolveApiBaseUrl,
   resolveConnectionStatus,
   getLectorById,
-  listDoorIdsForKioskUser
+  listDoorIdsForKioskUser,
+  KIOSK_ROLE_ID
 } = require('../lib/lectores');
 const { createPairingCode } = require('../lib/lectorPairing');
 const { resolveLectorHealth } = require('../lib/stationHealth');
@@ -242,7 +243,13 @@ router.post(
       if (!username) {
         return res.status(400).json({ message: 'El lector no tiene usuario de sistema' });
       }
-      await clearLoginFailures(db, { username });
+      const userSnap = await db.collection('users').doc(username).get();
+      if (!userSnap.exists || (userSnap.data() || {}).role !== KIOSK_ROLE_ID) {
+        return res.status(403).json({
+          message: 'El usuario de este lector no es una cuenta de estación: destrabalo desde Usuarios.'
+        });
+      }
+      await clearLoginFailures(db, { username, technical: true });
       logAdminAction({
         req,
         action: 'lector.clear_login_failures',
