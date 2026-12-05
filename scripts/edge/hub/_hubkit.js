@@ -6,7 +6,9 @@
  */
 
 const http = require('http');
+const https = require('https');
 const path = require('path');
+const { Readable } = require('stream');
 const { SKIP, tmpDir, rmDir, makeHead, doorsBody } = require('../lib/db/_testkit');
 const { generateKeyPair, sign, verify } = require('./keys');
 const { signedPayload } = require('./headSignature');
@@ -205,6 +207,57 @@ async function ctlRequest(hubUrl, { method = 'GET', path: p, body, deviceId, pri
   return { status: res.status, body: t ? JSON.parse(t) : null, headers: sig };
 }
 
+/**
+ * fetch mínimo contra el HTTPS del hub, confiando solo en su CA (el fetch global no acepta `ca`).
+ * Devuelve { status, headers.get(), text(), json(), body (ReadableStream) }.
+ */
+function hubFetch(url, { method = 'GET', headers = {}, body, ca, signal } = {}) {
+  const u = new URL(url);
+  const lib = u.protocol === 'https:' ? https : http;
+  const payload = body === undefined ? null : Buffer.from(body);
+  return new Promise((resolve, reject) => {
+    const req = lib.request({
+      hostname: u.hostname,
+      port: u.port,
+      path: `${u.pathname}${u.search}`,
+      method,
+      headers: { ...headers, ...(payload ? { 'content-length': payload.length } : {}) },
+      ...(u.protocol === 'https:' ? { ca } : {})
+    }, (res) => {
+      const stream = Readable.toWeb(res);
+      let consumed = null;
+      const text = () => {
+        if (!consumed) consumed = new Response(stream).text();
+        return consumed;
+      };
+      resolve({
+        status: res.statusCode,
+        headers: {
+          get: (name) => {
+            const v = res.headers[String(name).toLowerCase()];
+            return Array.isArray(v) ? v.join(', ') : (v ?? null);
+          },
+          raw: res.headers
+        },
+        body: stream,
+        text,
+        json: async () => JSON.parse(await text())
+      });
+    });
+    req.on('error', reject);
+    if (signal) signal.addEventListener('abort', () => req.destroy(), { once: true });
+    req.end(payload || undefined);
+  });
+}
+
+/** Valor `nombre=valor` de la cookie de sesión de una respuesta de login. */
+function sessionCookieOf(res) {
+  const raw = res.headers.raw ? res.headers.raw['set-cookie'] : res.headers.get('set-cookie');
+  const list = Array.isArray(raw) ? raw : (raw ? [raw] : []);
+  const cookie = list.map((c) => String(c).split(';')[0]).find((c) => c.startsWith('lg_hub_session='));
+  return cookie || null;
+}
+
 /** Eventos de controlador sintéticos. */
 function mkEvents(deviceId, fromSeq, count, extra = {}) {
   const out = [];
@@ -236,14 +289,20 @@ async function buildHub({ dir, cloud, cloudKeys, hubKeys, controllers = [], extr
   });
   const hub = new Hub(cfg, { log: quietLog, ...(now ? { now } : {}) });
   let url = null;
+  let apiUrl = null;
   if (lan) {
     const addr = await hub.listen(0, '127.0.0.1');
     url = `http://127.0.0.1:${addr.port}`;
+    apiUrl = `https://127.0.0.1:${addr.port}`;
   }
-  return { hub, url, file: cfg.dbFile };
+  const ca = hub.tls ? hub.tls.ca : null;
+  /** Pedido a la app de guardia del hub (HTTPS). */
+  const guard = (p, opts = {}) => hubFetch(`${apiUrl}${p}`, { ...opts, ca });
+  return { hub, url, apiUrl, ca, guard, file: cfg.dbFile };
 }
 
 module.exports = {
   SKIP, tmpDir, rmDir, makeHead, doorsBody, path,
-  generateKeyPair, quietLog, signHead, startFakeCloud, startFakeController, ctlRequest, mkEvents, buildHub
+  generateKeyPair, quietLog, signHead, startFakeCloud, startFakeController, ctlRequest, mkEvents, buildHub,
+  hubFetch, sessionCookieOf
 };

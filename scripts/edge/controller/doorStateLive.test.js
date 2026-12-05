@@ -12,17 +12,17 @@ const { SKIP, createTestController } = require('./_fixture');
 
 const skip = SKIP || k.SKIP;
 
-async function api(base, path, { method = 'GET', token, body } = {}) {
-  const res = await fetch(`${base}${path}`, {
+async function api(built, path, { method = 'GET', token, body } = {}) {
+  const res = await built.guard(path, {
     method,
     headers: {
       ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
-      ...(token ? { authorization: `Bearer ${token}` } : {})
+      ...(token ? { cookie: token } : {})
     },
     body: body !== undefined ? JSON.stringify(body) : undefined
   });
   const text = await res.text();
-  return { status: res.status, data: text ? JSON.parse(text) : null };
+  return { status: res.status, data: text ? JSON.parse(text) : null, headers: res.headers };
 }
 
 describe('door_state: controlador → hub → SSE', { skip }, () => {
@@ -53,9 +53,9 @@ describe('door_state: controlador → hub → SSE', { skip }, () => {
       JSON.stringify({ id: 'p1', name: 'Exterior', enabled: true, controllerId: 'ctl-test', sides: ['in', 'out'] })
     );
     built.hub.controllers.markSeen('ctl-test');
-    const login = await api(built.url, '/api/auth/login', { method: 'POST', body: { username: 'guardia', password: 'clave123' } });
+    const login = await api(built, '/api/auth/login', { method: 'POST', body: { username: 'guardia', password: 'clave123' } });
     assert.equal(login.status, 200);
-    token = login.data.token;
+    token = k.sessionCookieOf(login);
   });
 
   after(async () => {
@@ -66,7 +66,7 @@ describe('door_state: controlador → hub → SSE', { skip }, () => {
 
   it('un pulso deja DESBLOQUEADA en el journal, en la puerta del guardia y en el SSE', async () => {
     const ac = new AbortController();
-    const res = await fetch(`${built.url}/api/live?token=${encodeURIComponent(token)}`, { signal: ac.signal });
+    const res = await built.guard('/api/live', { headers: { cookie: token }, signal: ac.signal });
     assert.equal(res.status, 200);
     const reader = res.body.getReader();
     const dec = new TextDecoder();
@@ -92,7 +92,7 @@ describe('door_state: controlador → hub → SSE', { skip }, () => {
     assert.equal(row.bond, 'engaged');
     assert.equal(Number(row.since), local[0].payload.since);
 
-    const doors = await api(built.url, '/api/guard/doors', { token });
+    const doors = await api(built, '/api/guard/doors', { token });
     assert.equal(doors.status, 200);
     const p1 = doors.data.doors.find((d) => d.id === 'p1');
     assert.equal(p1.live.state, 'DESBLOQUEADA');

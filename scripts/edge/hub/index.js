@@ -26,6 +26,7 @@ const { LiveState } = require('./liveState');
 const { CommandRouter } = require('./commands');
 const { LanVerifier } = require('./lanSignCompat');
 const { createLanServer } = require('./lanServer');
+const { loadTlsCredentials } = require('./tlsCert');
 const { watchCloudOnline } = require('./lanApi');
 const { visitorAlert } = require('./lanApi/visitors');
 const { makeHeadVerifier } = require('./headSignature');
@@ -33,7 +34,7 @@ const { makeHeadVerifier } = require('./headSignature');
 const DEFAULTS = {
   siteId: 'principal',
   dataDir: './data',
-  lan: { host: '0.0.0.0', port: 8080, staticDir: null, publicUrl: null },
+  lan: { host: '0.0.0.0', port: 8080, staticDir: null, publicUrl: null, tls: { certFile: null, keyFile: null, hosts: [] } },
   cloud: {
     baseUrl: null,
     refreshToken: null,
@@ -55,7 +56,11 @@ function normalizeConfig(raw = {}, { baseDir = process.cwd() } = {}) {
   const cfg = {
     ...DEFAULTS,
     ...raw,
-    lan: { ...DEFAULTS.lan, ...(raw.lan || {}) },
+    lan: {
+      ...DEFAULTS.lan,
+      ...(raw.lan || {}),
+      tls: { ...DEFAULTS.lan.tls, ...((raw.lan && raw.lan.tls) || {}) }
+    },
     cloud: { ...DEFAULTS.cloud, ...(raw.cloud || {}) },
     controllers: Array.isArray(raw.controllers) ? raw.controllers : []
   };
@@ -65,6 +70,8 @@ function normalizeConfig(raw = {}, { baseDir = process.cwd() } = {}) {
   cfg.dbFile = cfg.dbFile ? abs(cfg.dbFile) : path.join(cfg.dataDir, 'hub.db');
   if (cfg.privateKeyFile) cfg.privateKeyFile = abs(cfg.privateKeyFile);
   if (cfg.lan.staticDir) cfg.lan.staticDir = abs(cfg.lan.staticDir);
+  if (cfg.lan.tls.certFile) cfg.lan.tls.certFile = abs(cfg.lan.tls.certFile);
+  if (cfg.lan.tls.keyFile) cfg.lan.tls.keyFile = abs(cfg.lan.tls.keyFile);
   if (cfg.cloud.baseUrl) cfg.cloud.baseUrl = String(cfg.cloud.baseUrl).replace(/\/+$/, '').replace(/\/api$/, '');
   return cfg;
 }
@@ -243,7 +250,21 @@ class Hub {
 
   /** Levanta el servidor LAN. `port` 0 = efímero (tests). */
   listen(port = this.config.lan.port, host = this.config.lan.host) {
-    this.server = createLanServer({ hub: this, verifier: this.verifier, staticDir: this.config.lan.staticDir, log: this.log });
+    if (!this.tls) {
+      this.tls = loadTlsCredentials({
+        tls: this.config.lan.tls,
+        dataDir: this.config.dataDir,
+        deviceId: this.deviceId,
+        publicUrl: this.config.lan.publicUrl,
+        now: this.now
+      });
+      if (this.tls.generated) {
+        this.log.info(`[hub] HTTPS con la CA del hub ${this.tls.caFile} (SHA-256 ${this.tls.fingerprint256}): instalarla en los navegadores de guardia`);
+      }
+    }
+    this.server = createLanServer({
+      hub: this, verifier: this.verifier, tls: this.tls, staticDir: this.config.lan.staticDir, log: this.log
+    });
     return new Promise((resolve, reject) => {
       this.server.once('error', reject);
       this.server.listen(port, host, () => {
@@ -276,6 +297,7 @@ class Hub {
       this.server = null;
       const closed = new Promise((resolve) => s.close(() => resolve()));
       if (s.closeAllConnections) s.closeAllConnections();
+      if (s.destroyAllSockets) s.destroyAllSockets();
       await closed;
     }
     // Esperar operaciones en curso antes de cerrar la base.
@@ -296,7 +318,7 @@ async function startHub(config, deps = {}) {
   const hub = new Hub(cfg, deps);
   if (!cfg.cloud.baseUrl) hub.log.warn('[hub] sin cloud.baseUrl: modo solo-LAN (sin sync de config ni subida de eventos)');
   const addr = await hub.listen();
-  hub.log.info(`[hub] ${cfg.deviceId} escuchando en ${addr.address}:${addr.port} (config v${hub.configSync.configVersion()})`);
+  hub.log.info(`[hub] ${cfg.deviceId} escuchando en ${addr.address}:${addr.port}: app de guardia por https, controladores por http (config v${hub.configSync.configVersion()})`);
   if (deps.loops !== false) hub.startLoops();
   return hub;
 }

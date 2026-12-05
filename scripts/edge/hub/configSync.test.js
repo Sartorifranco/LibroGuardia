@@ -136,7 +136,7 @@ describe('hub: sync de configuración', { skip: k.SKIP }, () => {
   });
 
   it('/api/runtime responde modo LAN', async () => {
-    const res = await fetch(`${built.url}/api/runtime`);
+    const res = await built.guard('/api/runtime');
     assert.equal(res.status, 200);
     const runtime = await res.json();
     assert.equal(runtime.mode, 'lan');
@@ -145,7 +145,7 @@ describe('hub: sync de configuración', { skip: k.SKIP }, () => {
     assert.equal(runtime.configVersion, built.hub.configSync.configVersion());
     assert.equal(runtime.cloudOnline, true);
     assert.deepEqual(runtime.capabilities, ['auth', 'doors', 'open', 'entries', 'alarms', 'live', 'scan', 'approvals']);
-    const other = await fetch(`${built.url}/api/admin/users`);
+    const other = await built.guard('/api/admin/users');
     assert.equal(other.status, 501);
     assert.equal((await other.json()).code, 'EDGE_UNSUPPORTED');
   });

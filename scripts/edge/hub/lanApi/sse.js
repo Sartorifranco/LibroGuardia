@@ -1,7 +1,8 @@
 'use strict';
 
 /**
- * SSE de la app de guardia. El token va en ?token= porque EventSource no manda headers.
+ * SSE de la app de guardia. Autentica con la cookie de sesión (EventSource la manda sola);
+ * nunca con un token en la URL.
  * Keep-alive `: ping` cada 20 s. Los eventos salen del bus del hub (ingesta, config, nube, ack).
  * `visitor`: aviso al guardia (visita/externo en puerta con aviso, o ingreso a aprobar), ver visitors.js.
  */
