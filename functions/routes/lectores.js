@@ -25,7 +25,7 @@ const {
   resolveApiBaseUrl,
   resolveConnectionStatus,
   getLectorById,
-  listDoorIdsForKioskUser
+  loadKioskBinding
 } = require('../lib/lectores');
 const { createPairingCode } = require('../lib/lectorPairing');
 const { resolveLectorHealth } = require('../lib/stationHealth');
@@ -304,8 +304,10 @@ router.post('/api/lectores/heartbeat', auth, async (req, res) => {
   try {
     // Preferir username del JWT (no el id interno). Ver resolveAuthUsername.
     const username = resolveAuthUsername(req.user);
+    const binding = await loadKioskBinding(username);
     const lector = await touchHeartbeat({
       username,
+      binding,
       lectorId: req.body?.lectorId || null,
       doorId: req.body?.doorId || null,
       readerId: req.body?.readerId || null,
@@ -322,9 +324,8 @@ router.post('/api/lectores/heartbeat', auth, async (req, res) => {
     if (doorId && req.body?.claimPendingOpens !== false) {
       try {
         // Solo puertas vinculadas a ESTE usuario (si no, 403 en la lib y la cola queda intacta).
-        const allowedDoorIds = await listDoorIdsForKioskUser(username);
         const { claimPendingLocalOpens } = require('../lib/pendingLocalOpens');
-        const claimed = await claimPendingLocalOpens(doorId, { allowedDoorIds });
+        const claimed = await claimPendingLocalOpens(doorId, { allowedDoorIds: binding.doorIds });
         pendingOpens = claimed.opens || [];
       } catch (claimErr) {
         if (claimErr.status === 403) pendingOpensError = 'puerta_no_vinculada';
@@ -371,9 +372,9 @@ router.post('/api/lectores/claim-pending-opens', auth, async (req, res) => {
       return res.status(400).json({ message: 'doorId requerido' });
     }
     // La estación solo reclama aperturas de SUS puertas: si no, 403 y la cola no se toca.
-    const allowedDoorIds = await listDoorIdsForKioskUser(username);
+    const binding = await loadKioskBinding(username);
     const { claimPendingLocalOpens } = require('../lib/pendingLocalOpens');
-    const claimed = await claimPendingLocalOpens(doorId, { allowedDoorIds });
+    const claimed = await claimPendingLocalOpens(doorId, { allowedDoorIds: binding.doorIds });
 
     let forceResync = false;
     let offlineCache = false;
@@ -385,7 +386,8 @@ router.post('/api/lectores/claim-pending-opens', auth, async (req, res) => {
         username,
         lectorId: req.body?.lectorId || null,
         doorId,
-        readerId: req.body?.readerId || null
+        readerId: req.body?.readerId || null,
+        binding
       });
       forceResync = Boolean(claimedResync.forceResync);
       offlineCache = Boolean(claimedResync.offlineCache);

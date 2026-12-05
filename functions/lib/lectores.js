@@ -343,7 +343,6 @@ const getLectorById = async (id) => {
 };
 
 const createLector = async (body, { apiBaseUrl } = {}) => {
-  kioskDoorsCache.clear();
   const fields = sanitizeLectorFields(body);
   const { door } = await validateDoorAndReader(fields);
   await assertEstacionExistsIfSet(fields.estacionId);
@@ -390,7 +389,6 @@ const createLector = async (body, { apiBaseUrl } = {}) => {
 };
 
 const updateLector = async (id, body) => {
-  kioskDoorsCache.clear();
   const ref = db.collection(LECTORES).doc(id);
   const beforeSnap = await ref.get();
   if (!beforeSnap.exists) throw httpError(404, 'Lector no encontrado');
@@ -417,7 +415,6 @@ const updateLector = async (id, body) => {
 };
 
 const deleteLector = async (id) => {
-  kioskDoorsCache.clear();
   const ref = db.collection(LECTORES).doc(id);
   const snap = await ref.get();
   if (!snap.exists) throw httpError(404, 'Lector no encontrado');
@@ -513,42 +510,51 @@ const resolveAuthUsername = (user) => {
  * (reclamar aperturas en cola, declarar eventos offline).
  * @returns {Promise<Set<string>>}
  */
-// Las estaciones consultan cada pocos segundos: cachear evita una lectura por poll.
-const KIOSK_DOORS_CACHE_TTL_MS = 60 * 1000;
-const kioskDoorsCache = new Map();
-
-const listDoorIdsForKioskUser = async (username, { nowMs = Date.now(), bypassCache = false } = {}) => {
+// Sin caché por proceso: el guardado del lector solo podría invalidar la de su
+// propia instancia y las demás seguirían operando la puerta anterior.
+const loadKioskBinding = async (username) => {
   const uid = String(username || '').trim().toLowerCase();
-  if (!uid) return new Set();
-  const cached = kioskDoorsCache.get(uid);
-  if (!bypassCache && cached && nowMs - cached.at < KIOSK_DOORS_CACHE_TTL_MS) {
-    return new Set(cached.doorIds);
-  }
+  if (!uid) return { uid, docs: [], doorIds: new Set() };
   const snap = await db.collection(LECTORES).where('usuarioSistemaId', '==', uid).limit(50).get();
-  const doorIds = snap.docs
+  const docs = snap.docs || [];
+  const doorIds = new Set(docs
     .map((doc) => String((doc.data() || {}).doorId || '').trim())
-    .filter(Boolean);
-  kioskDoorsCache.set(uid, { at: nowMs, doorIds });
+    .filter(Boolean));
+  return { uid, docs, doorIds };
+};
+
+const listDoorIdsForKioskUser = async (username) => {
+  const { doorIds } = await loadKioskBinding(username);
   return new Set(doorIds);
 };
 
-const clearKioskDoorsCache = () => kioskDoorsCache.clear();
+const clearKioskDoorsCache = () => {};
 
 /**
  * Resuelve el doc del lector vinculado al usuario kiosk (mismo criterio que heartbeat).
+ * `binding` (de loadKioskBinding) evita volver a consultar los lectores del usuario
+ * y garantiza que el lector usado sea el mismo que autorizó las puertas.
  */
 const resolveLectorDocForKiosk = async ({
   username,
   lectorId = null,
   doorId = null,
-  readerId = null
+  readerId = null,
+  binding = null
 } = {}) => {
   const uid = String(username || '').trim().toLowerCase();
   if (!uid) throw httpError(401, 'No autenticado');
 
   let ref = null;
   let beforeData = {};
-  if (lectorId) {
+  const boundDocs = binding && binding.uid === uid ? binding.docs : null;
+  const boundMatch = boundDocs
+    ? (lectorId ? boundDocs.find((d) => d.id === lectorId) : boundDocs[0])
+    : null;
+  if (boundMatch) {
+    ref = boundMatch.ref || db.collection(LECTORES).doc(boundMatch.id);
+    beforeData = boundMatch.data() || {};
+  } else if (lectorId) {
     const snap = await db.collection(LECTORES).doc(lectorId).get();
     if (!snap.exists) throw httpError(404, 'Lector no encontrado');
     const data = snap.data() || {};
@@ -558,7 +564,9 @@ const resolveLectorDocForKiosk = async ({
     ref = snap.ref || db.collection(LECTORES).doc(lectorId);
     beforeData = data;
   } else {
-    const snap = await db.collection(LECTORES).where('usuarioSistemaId', '==', uid).limit(1).get();
+    const snap = boundDocs
+      ? { empty: true, docs: [] }
+      : await db.collection(LECTORES).where('usuarioSistemaId', '==', uid).limit(1).get();
     if (snap.empty && doorId && readerId) {
       const byDoor = await db.collection(LECTORES)
         .where('doorId', '==', doorId)
@@ -595,13 +603,15 @@ const claimForceResync = async ({
   username,
   lectorId = null,
   doorId = null,
-  readerId = null
+  readerId = null,
+  binding = null
 } = {}) => {
   const { ref, beforeData } = await resolveLectorDocForKiosk({
     username,
     lectorId,
     doorId,
-    readerId
+    readerId,
+    binding
   });
   const forceResync = Boolean(beforeData.forceResync);
   if (forceResync) {
@@ -653,13 +663,15 @@ const touchHeartbeat = async ({
   allowlistGeneratedAt = undefined,
   allowlistEntryCount = undefined,
   healthReport = null,
-  nowMs = Date.now()
+  nowMs = Date.now(),
+  binding = null
 } = {}) => {
   const { ref, beforeData } = await resolveLectorDocForKiosk({
     username,
     lectorId,
     doorId,
-    readerId
+    readerId,
+    binding
   });
 
   const forceResync = Boolean(beforeData.forceResync);
@@ -762,6 +774,7 @@ module.exports = {
   regenerateCredentials,
   buildConfigForDownload,
   resolveAuthUsername,
+  loadKioskBinding,
   listDoorIdsForKioskUser,
   describeEstacionRebind,
   clearKioskDoorsCache,
