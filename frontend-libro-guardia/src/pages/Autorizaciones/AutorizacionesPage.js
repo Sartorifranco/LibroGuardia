@@ -50,7 +50,7 @@ function AutorizacionesPage() {
   const [pendingCount, setPendingCount] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [options, setOptions] = useState({ empresas: [], destinos: [] });
+  const [options, setOptions] = useState({ empresas: [], destinos: [], puertas: [] });
   const [showForm, setShowForm] = useState(false);
   const [saving, setSaving] = useState(false);
   const [rejectId, setRejectId] = useState(null);
@@ -87,14 +87,20 @@ function AutorizacionesPage() {
   useEffect(() => { load(); }, [load]);
 
   useEffect(() => {
-    if (!authToken || !canAsk) return;
+    if (!authToken) return;
     apiFetch('/requests/options', { token: authToken, allowForbidden: true })
       .then((data) => setOptions({
         empresas: data.empresas || [],
-        destinos: data.destinos || []
+        destinos: data.destinos || [],
+        puertas: data.puertas || []
       }))
       .catch(() => {});
-  }, [authToken, canAsk]);
+  }, [authToken]);
+
+  const doorNames = useCallback((ids) => {
+    const byId = new Map((options.puertas || []).map((door) => [String(door.id), door.name || door.id]));
+    return (Array.isArray(ids) ? ids : []).map((id) => byId.get(String(id)) || String(id));
+  }, [options.puertas]);
 
   const setField = (key) => (event) => {
     setForm((prev) => ({ ...prev, [key]: event.target.value }));
@@ -317,7 +323,7 @@ function AutorizacionesPage() {
             </div>
             <p>DNI {row.persona?.dni || '—'}</p>
             <p>{row.empresaNombre || 'Sin empresa'} · {TIPO_LABEL[row.tipo] || row.tipo}</p>
-            <p>{row.destinoNombre || 'Sin destino'}{row.puertas?.length ? ` · ${row.puertas.length} puerta${row.puertas.length === 1 ? '' : 's'}` : ''}</p>
+            <p>{row.destinoNombre || 'Sin destino'}{row.puertas?.length ? ` · ${doorNames(row.puertas).join(', ')}` : ''}</p>
             <p>{formatCuando(row.desde)} — {formatCuando(row.hasta)}</p>
             <p>Lo pidió {row.solicitadoPorNombre || '—'}</p>
             {row.motivo ? <p>{row.motivo}</p> : null}
@@ -363,6 +369,13 @@ function AutorizacionesPage() {
           </>
         )}
       >
+        {approveRow && (
+          <p>
+            {approveRow.puertas?.length
+              ? `Va a poder pasar por: ${doorNames(approveRow.puertas).join(', ')}.`
+              : 'No va a poder pasar por ninguna puerta.'}
+          </p>
+        )}
         <label>
           Nota (opcional)
           <textarea className="input-field" aria-label="Nota de aprobación" value={approveNote} onChange={(event) => setApproveNote(event.target.value)} rows={3} />
