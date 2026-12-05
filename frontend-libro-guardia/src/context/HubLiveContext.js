@@ -48,8 +48,8 @@ export function HubLiveProvider({ children }) {
 
     const connect = () => {
       if (stopped) return;
-      const url = `${API_BASE_URL}/live?token=${encodeURIComponent(authToken)}`;
-      source = new EventSource(url);
+      // La sesión del hub es una cookie HttpOnly: EventSource la manda sola. Nunca en la URL.
+      source = new EventSource(`${API_BASE_URL}/live`);
       source.onopen = () => {
         attempt = 0;
         setConnected(true);

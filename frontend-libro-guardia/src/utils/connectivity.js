@@ -1,4 +1,4 @@
-import { API_BASE_URL } from '../services/api';
+import { API_BASE_URL, COOKIE_SESSION } from '../services/api';
 
 const DEFAULT_TIMEOUT_MS = 2500;
 
@@ -25,7 +25,7 @@ export async function checkBackendConnectivity(options = {}) {
 
   try {
     const headers = {};
-    if (options.token) {
+    if (options.token && options.token !== COOKIE_SESSION) {
       headers.Authorization = `Bearer ${options.token}`;
     }
     const response = await fetch(`${API_BASE_URL}/health`, {

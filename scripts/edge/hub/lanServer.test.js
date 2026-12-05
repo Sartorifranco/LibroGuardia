@@ -48,20 +48,26 @@ describe('hub: estáticos del frontend', { skip: k.SKIP }, () => {
   });
 
   it('sirve archivos, fallback SPA y bloquea path traversal', async () => {
-    let res = await fetch(`${built.url}/`);
+    let res = await built.guard('/');
     assert.equal(res.status, 200);
     assert.equal(await res.text(), '<html>guardia</html>');
-    res = await fetch(`${built.url}/static/app.js`);
+    res = await built.guard('/static/app.js');
     assert.match(res.headers.get('content-type'), /javascript/);
-    res = await fetch(`${built.url}/guard/doors`);
+    res = await built.guard('/guard/doors');
     assert.equal(await res.text(), '<html>guardia</html>');
-    res = await fetch(`${built.url}/static/nada.js`);
+    res = await built.guard('/static/nada.js');
     assert.equal(res.status, 404);
-    res = await fetch(`${built.url}/..%2fsecreto.txt`);
+    res = await built.guard('/..%2fsecreto.txt');
     assert.notEqual(await res.text(), 'no');
     res = await fetch(`${built.url}/edge/status`);
     const st = await res.json();
     assert.equal(st.role, 'hub');
     assert.equal(st.cloudOnline, null, 'sin nube configurada: modo solo-LAN');
+  });
+
+  it('en HTTP la app redirige a HTTPS y no sirve archivos', async () => {
+    const res = await fetch(`${built.url}/static/app.js`, { redirect: 'manual' });
+    assert.equal(res.status, 308);
+    assert.equal(res.headers.get('location'), `${built.apiUrl}/static/app.js`);
   });
 });

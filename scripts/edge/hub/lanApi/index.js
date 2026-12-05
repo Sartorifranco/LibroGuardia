@@ -8,6 +8,7 @@
 const { EventEmitter } = require('events');
 const { clientIp, corsHeaders, sendJson, readJson } = require('./http');
 const { signOperatorToken, verifyOperatorToken } = require('./jwt');
+const { sessionCookie, clearedSessionCookie, sessionToken, sameOriginWrite } = require('./session');
 const { loadOperator, publicUser, checkPassword } = require('./operators');
 const { LoginRateLimit } = require('./rateLimit');
 const { listGuardDoors } = require('./doors');
@@ -31,12 +32,6 @@ function runtimePayload(hub) {
     cloudOnline: Boolean(hub.client && hub.client.online === true),
     capabilities: CAPABILITIES
   };
-}
-
-function bearer(req) {
-  const header = req.headers.authorization || '';
-  const match = String(header).match(/^Bearer\s+(\S+)\s*$/i);
-  return match ? match[1] : '';
 }
 
 function requireOperator(hub, token) {
@@ -96,7 +91,11 @@ async function login(hub, limiter, req, body) {
     return { status: 400, body: { message: 'Credenciales inválidas' } };
   }
   limiter.clear(username, ip);
-  return { status: 200, body: { token: signOperatorToken(hub.edge.db, op, hub.now()), user: publicUser(op) } };
+  return {
+    status: 200,
+    body: { user: publicUser(op), cookieSession: true },
+    cookie: sessionCookie(signOperatorToken(hub.edge.db, op, hub.now()))
+  };
 }
 
 class LanApi {
@@ -110,7 +109,7 @@ class LanApi {
     const pathname = url.pathname;
     const method = req.method || 'GET';
     const headers = corsHeaders(req);
-    const fail = (status, body) => sendJson(res, status, body, headers);
+    const fail = (status, body, extra = {}) => sendJson(res, status, body, { ...headers, ...extra });
 
     if (method === 'OPTIONS') {
       if (req.headers.origin && !headers['access-control-allow-origin']) {
@@ -121,25 +120,34 @@ class LanApi {
       return undefined;
     }
 
+    if (method !== 'GET' && method !== 'HEAD' && !sameOriginWrite(req)) {
+      return fail(403, { message: 'Origen no permitido' });
+    }
+
     if (method === 'GET' && pathname === '/api/runtime') return fail(200, runtimePayload(this.hub));
 
     if (pathname === '/api/auth/login') {
       if (method !== 'POST') return fail(405, { message: 'Método no permitido' });
       const body = await readJson(req);
       const out = await login(this.hub, this.limiter, req, body);
-      return fail(out.status, out.body);
+      return fail(out.status, out.body, out.cookie ? { 'set-cookie': out.cookie } : {});
+    }
+
+    if (pathname === '/api/auth/logout') {
+      if (method !== 'POST') return fail(405, { message: 'Método no permitido' });
+      return fail(200, { ok: true }, { 'set-cookie': clearedSessionCookie() });
     }
 
     if (pathname === '/api/auth/me') {
       if (method !== 'GET') return fail(405, { message: 'Método no permitido' });
-      const auth = requireOperator(this.hub, bearer(req));
+      const auth = requireOperator(this.hub, sessionToken(req));
       if (auth.error) return fail(auth.error.status, auth.error.body);
       return fail(200, { user: publicUser(auth.op) });
     }
 
     if (pathname === '/api/auth/change-password') {
       if (method !== 'POST') return fail(405, { message: 'Método no permitido' });
-      const auth = requireOperator(this.hub, bearer(req));
+      const auth = requireOperator(this.hub, sessionToken(req));
       if (auth.error) return fail(auth.error.status, auth.error.body);
       await readJson(req);
       return fail(501, CHANGE_PASSWORD);
@@ -147,7 +155,7 @@ class LanApi {
 
     if (pathname === '/api/guard/doors') {
       if (method !== 'GET') return fail(405, { message: 'Método no permitido' });
-      const auth = requireOperator(this.hub, bearer(req));
+      const auth = requireOperator(this.hub, sessionToken(req));
       if (auth.error) return fail(auth.error.status, auth.error.body);
       const out = listGuardDoors(this.hub, auth.op);
       return fail(out.status, out.body);
@@ -155,7 +163,7 @@ class LanApi {
 
     if (pathname === '/api/guard/open-door') {
       if (method !== 'POST') return fail(405, { message: 'Método no permitido' });
-      const auth = requireOperator(this.hub, bearer(req));
+      const auth = requireOperator(this.hub, sessionToken(req));
       if (auth.error) return fail(auth.error.status, auth.error.body);
       const body = await readJson(req);
       const out = await openGuardDoor(this.hub, auth.op, body);
@@ -164,14 +172,14 @@ class LanApi {
 
     if (pathname === '/api/entries') {
       if (method !== 'GET') return fail(405, { message: 'Método no permitido' });
-      const auth = requireOperator(this.hub, bearer(req));
+      const auth = requireOperator(this.hub, sessionToken(req));
       if (auth.error) return fail(auth.error.status, auth.error.body);
       const out = listEntries(this.hub, auth.op, url.searchParams);
       return fail(out.status, out.body);
     }
 
     if (pathname === '/api/guard/alarms' && method === 'GET') {
-      const auth = requireOperator(this.hub, bearer(req));
+      const auth = requireOperator(this.hub, sessionToken(req));
       if (auth.error) return fail(auth.error.status, auth.error.body);
       const out = listAlarms(this.hub, auth.op, url.searchParams);
       return fail(out.status, out.body);
@@ -179,7 +187,7 @@ class LanApi {
 
     if (pathname === '/api/guard/live-alerts') {
       if (method !== 'GET') return fail(405, { message: 'Método no permitido' });
-      const auth = requireOperator(this.hub, bearer(req));
+      const auth = requireOperator(this.hub, sessionToken(req));
       if (auth.error) return fail(auth.error.status, auth.error.body);
       const out = listLiveAlerts(this.hub, auth.op);
       return fail(out.status, out.body);
@@ -187,7 +195,7 @@ class LanApi {
 
     if (pathname === '/api/guard/approvals') {
       if (method !== 'GET') return fail(405, { message: 'Método no permitido' });
-      const auth = requireOperator(this.hub, bearer(req));
+      const auth = requireOperator(this.hub, sessionToken(req));
       if (auth.error) return fail(auth.error.status, auth.error.body);
       const out = listApprovals(this.hub, auth.op);
       return fail(out.status, out.body);
@@ -196,7 +204,7 @@ class LanApi {
     const approval = pathname.match(/^\/api\/guard\/approvals\/([^/]+)$/);
     if (approval) {
       if (method !== 'POST') return fail(405, { message: 'Método no permitido' });
-      const auth = requireOperator(this.hub, bearer(req));
+      const auth = requireOperator(this.hub, sessionToken(req));
       if (auth.error) return fail(auth.error.status, auth.error.body);
       const body = await readJson(req);
       let approvalId = approval[1];
@@ -208,7 +216,7 @@ class LanApi {
     const ack = pathname.match(/^\/api\/guard\/alarms\/([^/]+)\/ack$/);
     if (ack) {
       if (method !== 'POST') return fail(405, { message: 'Método no permitido' });
-      const auth = requireOperator(this.hub, bearer(req));
+      const auth = requireOperator(this.hub, sessionToken(req));
       if (auth.error) return fail(auth.error.status, auth.error.body);
       const body = await readJson(req);
       let alarmId = ack[1];
@@ -219,8 +227,7 @@ class LanApi {
 
     if (pathname === '/api/live') {
       if (method !== 'GET') return fail(405, { message: 'Método no permitido' });
-      const token = url.searchParams.get('token') || bearer(req);
-      const auth = requireOperator(this.hub, token);
+      const auth = requireOperator(this.hub, sessionToken(req));
       if (auth.error) return fail(auth.error.status, auth.error.body);
       if (!this.hub.bus) this.hub.bus = new EventEmitter();
       attachSse(req, res, this.hub, headers);

@@ -123,7 +123,8 @@ describe('puertas en planta y apertura remota', () => {
     expect(await screen.findByText('Cerrada')).toBeInTheDocument();
     await waitFor(() => expect(MockEventSource.instances.length).toBeGreaterThan(0));
     const source = MockEventSource.instances[MockEventSource.instances.length - 1];
-    expect(source.url).toContain('/live?token=tok');
+    expect(source.url).toMatch(/\/live$/);
+    expect(source.url).not.toContain('tok');
 
     act(() => {
       source.emit('door', {
