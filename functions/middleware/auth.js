@@ -10,8 +10,7 @@ const { getRoleTemplatesFromFirestore } = require('../roles');
 const {
   USER_INACTIVE_MESSAGE,
   isUserActive,
-  assertTokenPasswordVersion,
-  cacheUserAuthState
+  assertTokenPasswordVersion
 } = require('../lib/passwordVersion');
 
 const JWT_ALGORITHM = 'HS256';
@@ -113,8 +112,10 @@ const auth = async (req, res, next) => {
   try {
     const payload = verifyAuthToken(token, secret);
     // Rechaza tokens viejos (passwordVersion) y usuarios desactivados (todos los roles).
-    await assertTokenPasswordVersion(db, payload);
-    req.user = payload;
+    const state = await assertTokenPasswordVersion(db, payload);
+    // El rol sale del doc recién leído, no del claim del token.
+    req.user = { ...payload, role: state.data.role };
+    req.authUser = { id: String(payload.id), data: state.data };
     next();
   } catch (err) {
     const message = err.status === 401 && err.message
@@ -135,17 +136,21 @@ const authorize = (roles = []) => {
 };
 
 /**
- * Lee el doc del usuario, refresca el cache de auth y resuelve permisos.
+ * Resuelve permisos con el doc que `auth` ya leyó en este request (o lo lee).
  * @returns {Promise<{status:number, message:string}|{permissions:string[]}>}
  */
-const loadUserPermissions = async (userId) => {
-  const snap = await db.collection('users').doc(String(userId)).get();
-  if (!snap.exists) {
-    return { status: 404, message: 'Usuario no encontrado' };
+const loadUserPermissions = async (req) => {
+  const userId = String(req.user.id);
+  let data;
+  if (req.authUser && req.authUser.id === userId) {
+    data = req.authUser.data;
+  } else {
+    const snap = await db.collection('users').doc(userId).get();
+    if (!snap.exists) {
+      return { status: 404, message: 'Usuario no encontrado' };
+    }
+    data = snap.data() || {};
   }
-  const data = snap.data() || {};
-  // Reutiliza la lectura para refrescar el cache de passwordVersion / active.
-  cacheUserAuthState(userId, data);
   if (!isUserActive(data)) {
     return { status: 401, message: USER_INACTIVE_MESSAGE, code: 'USER_INACTIVE' };
   }
@@ -159,7 +164,7 @@ const requirePermission = (permission) => async (req, res, next) => {
     }
     if (req.user.role === 'admin') return next();
 
-    const loaded = await loadUserPermissions(req.user.id);
+    const loaded = await loadUserPermissions(req);
     if (!loaded.permissions) {
       return res.status(loaded.status).json({ message: loaded.message, ...(loaded.code ? { code: loaded.code } : {}) });
     }
@@ -184,7 +189,7 @@ const requireAnyPermission = (permissionList = []) => async (req, res, next) => 
       return next();
     }
 
-    const loaded = await loadUserPermissions(req.user.id);
+    const loaded = await loadUserPermissions(req);
     if (!loaded.permissions) {
       return res.status(loaded.status).json({ message: loaded.message, ...(loaded.code ? { code: loaded.code } : {}) });
     }
@@ -210,7 +215,7 @@ const userHasAnyPermission = async (req, permissionList = []) => {
   if (req.user.role === 'admin') return true;
   let permissions = Array.isArray(req.userPermissions) ? req.userPermissions : null;
   if (!permissions) {
-    const loaded = await loadUserPermissions(req.user.id);
+    const loaded = await loadUserPermissions(req);
     permissions = loaded.permissions || [];
     req.userPermissions = permissions;
   }

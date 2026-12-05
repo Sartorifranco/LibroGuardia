@@ -17,9 +17,7 @@ const { logActivity } = require('../lib/activityLog');
 const { logAdminAction } = require('../lib/auditLog');
 const {
   getPasswordVersion,
-  nextPasswordVersion,
-  invalidatePasswordVersionCache,
-  setCachedPasswordVersion
+  nextPasswordVersion
 } = require('../lib/passwordVersion');
 const {
   getRoleTemplates,
@@ -351,14 +349,6 @@ router.put('/api/admin/users/:id', auth, requirePermission('users.edit'), async 
     }
 
     await userRef.update(updates);
-    if (updates.passwordVersion !== undefined || updates.active !== undefined) {
-      invalidatePasswordVersionCache(id);
-      setCachedPasswordVersion(
-        id,
-        updates.passwordVersion !== undefined ? updates.passwordVersion : getPasswordVersion(userToUpdate),
-        updates.active !== undefined ? updates.active !== false : userToUpdate.active !== false
-      );
-    }
     const updated = await userRef.get();
     const afterData = updated.data();
     logAdminAction({
@@ -444,8 +434,6 @@ router.delete('/api/admin/users/:id', auth, requirePermission('users.delete'), a
     }
 
     await userRef.delete();
-    // Sin cache, el próximo request del token borrado no encuentra el doc → 401.
-    invalidatePasswordVersionCache(id);
     logActivity(db, FieldValue, {
       actorUsername: req.user.username || req.user.id,
       actorId: req.user.id,
