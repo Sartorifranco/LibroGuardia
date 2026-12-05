@@ -11,7 +11,29 @@ const http = require('http');
 const FUNCTIONS_DIR = path.resolve(__dirname, '..', '..');
 const firestorePath = require.resolve('../../firestore');
 
-const clone = (value) => (value === undefined ? undefined : JSON.parse(JSON.stringify(value)));
+const isTimestamp = (value) => Boolean(
+  value
+  && typeof value === 'object'
+  && (typeof value.toDate === 'function' || typeof value.toMillis === 'function')
+);
+
+/**
+ * Copia JSON. Un Timestamp se guarda como { seconds, nanoseconds }:
+ * toMs lo entiende, y la visita no pierde la fecha (si no, el ingreso
+ * no llega a evaluar allowedDoorIds).
+ */
+const clone = (value) => {
+  if (value === undefined) return undefined;
+  return JSON.parse(JSON.stringify(value, (_key, val) => {
+    if (!isTimestamp(val)) return val;
+    const date = typeof val.toDate === 'function' ? val.toDate() : new Date(val.toMillis());
+    const ms = date.getTime();
+    return {
+      seconds: Math.floor(ms / 1000),
+      nanoseconds: Number.isFinite(ms) ? (ms % 1000) * 1e6 : 0
+    };
+  }));
+};
 
 const createMemoryDb = (initial = {}) => {
   const collections = new Map();
