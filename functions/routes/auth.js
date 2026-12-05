@@ -25,10 +25,7 @@ const { seedInitialUsers, isBootstrapCompleted, INITIAL_USERS } = require('../se
 const { changeOwnPassword } = require('../lib/changePassword');
 const { selfRegisterEmployee } = require('../lib/selfRegister');
 const { verifyEmailToken, resendVerification } = require('../lib/emailVerification');
-const {
-  getPasswordVersion,
-  cacheUserAuthState
-} = require('../lib/passwordVersion');
+const { getPasswordVersion } = require('../lib/passwordVersion');
 const {
   auth,
   signAuthToken,
@@ -271,7 +268,6 @@ router.post('/api/auth/login', async (req, res) => {
       },
       { expiresIn: '8h' }
     );
-    cacheUserAuthState(snap.id, user);
     res.json({
       token,
       user: {
@@ -380,8 +376,6 @@ router.get('/api/auth/me', auth, async (req, res) => {
         message: 'Su cuenta ha sido deshabilitada. Contacte a un administrador.'
       });
     }
-    // Refresca cache con la versión actual (defensivo ante desync).
-    cacheUserAuthState(req.user.id, data);
     const permissions = await getUserPermissions(data);
     const roleMeta = await getRoleById(data.role);
     res.json({

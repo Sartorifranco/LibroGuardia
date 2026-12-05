@@ -1,12 +1,10 @@
 /**
  * Versión de contraseña para invalidar JWTs al reset/cambio.
- * Cache en memoria (TTL corto) + invalidación inmediata al mutar password.
- * El mismo cache guarda si el usuario está activo, así el middleware `auth`
- * rechaza usuarios desactivados sin sumar lecturas a Firestore por request.
+ * Cada request compara el token contra el doc del usuario en Firestore: no hay
+ * cache en memoria porque cada instancia de Cloud Functions tendría el suyo y
+ * una contraseña cambiada, una cuenta desactivada o un rol rebajado seguirían
+ * valiendo en las demás hasta que venciera.
  */
-
-const CACHE_TTL_MS = 60 * 1000;
-const versionCache = new Map();
 
 const SESSION_PASSWORD_CHANGED_MESSAGE =
   'Tu sesión expiró porque la contraseña fue actualizada, iniciá sesión de nuevo';
@@ -23,74 +21,21 @@ const getPasswordVersion = (userData = {}) => {
 
 const nextPasswordVersion = (userData = {}) => getPasswordVersion(userData) + 1;
 
-const getCachedEntry = (userId) => {
-  const key = String(userId || '');
-  if (!key) return null;
-  const entry = versionCache.get(key);
-  if (!entry) return null;
-  if (Date.now() - entry.loadedAt > CACHE_TTL_MS) {
-    versionCache.delete(key);
-    return null;
-  }
-  return entry;
-};
-
-const getCachedPasswordVersion = (userId) => {
-  const entry = getCachedEntry(userId);
-  return entry ? entry.version : null;
-};
-
-const getCachedUserAuthState = (userId) => {
-  const entry = getCachedEntry(userId);
-  return entry ? { version: entry.version, active: entry.active !== false } : null;
-};
-
 /**
- * @param {string} userId
- * @param {number} version
- * @param {boolean} [active] si se omite, conserva el estado cacheado previo (o true).
- */
-const setCachedPasswordVersion = (userId, version, active) => {
-  const key = String(userId || '');
-  if (!key) return;
-  const prev = versionCache.get(key);
-  const resolvedActive = typeof active === 'boolean'
-    ? active
-    : (prev ? prev.active !== false : true);
-  versionCache.set(key, {
-    version: getPasswordVersion({ passwordVersion: version }),
-    active: resolvedActive,
-    loadedAt: Date.now()
-  });
-};
-
-/** Cachea versión + estado activo a partir del doc del usuario ya leído. */
-const cacheUserAuthState = (userId, userData = {}) => {
-  setCachedPasswordVersion(userId, getPasswordVersion(userData), isUserActive(userData));
-};
-
-const invalidatePasswordVersionCache = (userId) => {
-  const key = String(userId || '');
-  if (key) versionCache.delete(key);
-};
-
-/**
- * Resuelve versión + estado activo (cache → Firestore).
- * @returns {Promise<{version:number, active:boolean}|null>} null si el usuario no existe
+ * Lee versión + estado activo desde Firestore.
+ * @returns {Promise<{version:number, active:boolean, data:object}|null>} null si el usuario no existe
  */
 const resolveUserAuthState = async (db, userId) => {
-  const cached = getCachedUserAuthState(userId);
-  if (cached) return cached;
-
-  const snap = await db.collection('users').doc(String(userId)).get();
+  const key = String(userId || '');
+  if (!key) return null;
+  const snap = await db.collection('users').doc(key).get();
   if (!snap.exists) return null;
   const data = snap.data() || {};
-  cacheUserAuthState(userId, data);
-  return { version: getPasswordVersion(data), active: isUserActive(data) };
+  return { version: getPasswordVersion(data), active: isUserActive(data), data };
 };
 
 /**
- * Resuelve la versión actual (cache → Firestore).
+ * Resuelve la versión actual desde Firestore.
  * @returns {Promise<number|null>} null si el usuario no existe
  */
 const resolvePasswordVersion = async (db, userId) => {
@@ -98,6 +43,10 @@ const resolvePasswordVersion = async (db, userId) => {
   return state ? state.version : null;
 };
 
+/**
+ * Valida el token contra el doc actual del usuario.
+ * @returns {Promise<{version:number, active:boolean, data:object}>} el doc leído, para no volver a leerlo
+ */
 const assertTokenPasswordVersion = async (db, tokenPayload = {}) => {
   const userId = tokenPayload.id;
   if (!userId) {
@@ -132,26 +81,18 @@ const assertTokenPasswordVersion = async (db, tokenPayload = {}) => {
     throw err;
   }
 
-  return state.version;
+  return state;
 };
 
-/** Solo tests. */
-const _clearPasswordVersionCacheForTests = () => {
-  versionCache.clear();
-};
+/** Solo tests. Ya no hay cache que limpiar; se conserva porque los tests lo llaman. */
+const _clearPasswordVersionCacheForTests = () => {};
 
 module.exports = {
-  CACHE_TTL_MS,
   SESSION_PASSWORD_CHANGED_MESSAGE,
   USER_INACTIVE_MESSAGE,
   isUserActive,
   getPasswordVersion,
   nextPasswordVersion,
-  getCachedPasswordVersion,
-  getCachedUserAuthState,
-  setCachedPasswordVersion,
-  cacheUserAuthState,
-  invalidatePasswordVersionCache,
   resolveUserAuthState,
   resolvePasswordVersion,
   assertTokenPasswordVersion,

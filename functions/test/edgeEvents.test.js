@@ -449,6 +449,6 @@ describe('Edge: eventos, heartbeat, comandos, head y live', () => {
     ops.reset();
     const cached = await srv.request('GET', '/api/sites/principal/live', { token: adminToken });
     assert.deepEqual(cached.body.summary, { inside: 12 }, 'dentro de los 15 s sale de la caché');
-    assert.equal(ops.counter.reads, 0);
+    assert.equal(ops.counter.reads, 1, 'solo la lectura del usuario que valida la sesión');
   });
 });

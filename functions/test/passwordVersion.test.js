@@ -97,7 +97,6 @@ describe('passwordVersion', () => {
     });
 
     passwordVersion._clearPasswordVersionCacheForTests();
-    passwordVersion.setCachedPasswordVersion('guardia01', 1);
 
     // Token emitido antes del cambio (version 1) — aún válido
     await passwordVersion.assertTokenPasswordVersion(db, {
