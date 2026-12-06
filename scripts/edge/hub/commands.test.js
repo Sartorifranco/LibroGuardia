@@ -15,8 +15,8 @@ describe('hub: comandos remotos', { skip: k.SKIP }, () => {
     ctlAKeys = k.generateKeyPair();
     ctlBKeys = k.generateKeyPair();
     cloud = await k.startFakeCloud({ hubPublicKey: hubKeys.publicKeyPem, deviceId: 'hub-1' });
-    ctlA = await k.startFakeController({ deviceId: 'ctl-a', hubDeviceId: 'hub-1', hubPublicKey: hubKeys.publicKeyPem });
-    ctlB = await k.startFakeController({ deviceId: 'ctl-b', hubDeviceId: 'hub-1', hubPublicKey: hubKeys.publicKeyPem });
+    ctlA = await k.startFakeController({ deviceId: 'ctl-a', hubDeviceId: 'hub-1', hubPublicKey: hubKeys.publicKeyPem, privateKey: ctlAKeys.privateKeyPem });
+    ctlB = await k.startFakeController({ deviceId: 'ctl-b', hubDeviceId: 'hub-1', hubPublicKey: hubKeys.publicKeyPem, privateKey: ctlBKeys.privateKeyPem });
     ctlB.openResponse = { ok: false, code: 'AIRLOCK_OTHER_OPEN', relayConfirmed: false };
     const dir = k.tmpDir('lg-hub-cmd-');
     dirs.push(dir);

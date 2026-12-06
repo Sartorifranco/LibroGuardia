@@ -6,6 +6,8 @@
  *
  * API del controlador (T5): POST /edge/config/notify, GET /edge/status,
  * POST /edge/doors/:id/open {requestedBy, reason, force}.
+ * Toda respuesta tiene que venir firmada por ese controlador (lanSign.verifyReply); si no, se
+ * descarta entera y el pedido falla con el código LAN_SIG_*.
  *
  * Estado por controlador persistido en meta('hub_controllers_state'):
  *   { [deviceId]: { lastSeenAt, configVersionApplied, lastNotifyAt, lastNotifyOk, lastError } }
@@ -14,6 +16,7 @@
 const { readMeta, writeMeta } = require('../lib/db/migrations');
 const { publicKeyFrom } = require('./keys');
 const { signRequest } = require('./lanSignCompat');
+const lanSign = require('../lib/lanSign');
 
 class ControllerRegistry {
   /**
@@ -27,6 +30,9 @@ class ControllerRegistry {
     this.fetch = fetchImpl;
     this.timeoutMs = timeoutMs;
     this.now = now;
+    this.replyNonces = lanSign.createNonceStore();
+    this.lastSentTs = 0;
+    this.inflight = new Map();
     this.byId = new Map();
     for (const c of controllers) {
       if (!c || !c.deviceId || !c.publicKey) continue;
@@ -80,7 +86,21 @@ class ControllerRegistry {
     return null;
   }
 
-  async call(deviceId, method, path, body) {
+  /**
+   * Request firmada al controlador. Un pedido a la vez por (controlador, método, path): así la
+   * respuesta firmada de un pedido no puede contestar otro que esté en vuelo.
+   */
+  call(deviceId, method, path, body) {
+    const key = `${deviceId}\n${String(method).toUpperCase()}\n${path}`;
+    const prev = this.inflight.get(key) || Promise.resolve();
+    const run = prev.then(() => this.callOnce(deviceId, method, path, body));
+    const tail = run.catch(() => {});
+    this.inflight.set(key, tail);
+    tail.then(() => { if (this.inflight.get(key) === tail) this.inflight.delete(key); });
+    return run;
+  }
+
+  async callOnce(deviceId, method, path, body) {
     const c = this.get(deviceId);
     if (!c || !c.url) {
       const err = new Error(`Controlador ${deviceId} sin URL LAN`);
@@ -88,29 +108,54 @@ class ControllerRegistry {
       throw err;
     }
     const text = body === undefined ? '' : JSON.stringify(body);
+    // ts estrictamente creciente: la respuesta firmada repite el ts del pedido y se exige ≥ al nuestro.
+    const sentTs = Math.max(Math.round(this.now()), this.lastSentTs + 1);
+    this.lastSentTs = sentTs;
     const headers = {
       accept: 'application/json',
       ...(body === undefined ? {} : { 'content-type': 'application/json' }),
-      ...signRequest({ method, path, body: text, deviceId: this.hubDeviceId, privateKey: this.privateKey, now: this.now() })
+      ...signRequest({ method, path, body: text, deviceId: this.hubDeviceId, privateKey: this.privateKey, now: sentTs })
     };
     let res;
+    let raw;
     try {
       res = await this.fetch(`${c.url}${path}`, {
         method, headers, body: body === undefined ? undefined : text, signal: AbortSignal.timeout(this.timeoutMs)
       });
+      raw = await res.text();
     } catch (err) {
       const e = new Error(`Controlador ${deviceId} no responde: ${err.message}`);
       e.code = 'CONTROLLER_UNREACHABLE';
       throw e;
     }
-    const raw = await res.text();
+    // Sin firma válida del controlador no se usa nada de la respuesta (ni el status ni el body).
+    const v = lanSign.verifyReply({
+      method, path, headers: res.headers, body: raw, deviceId: c.deviceId, publicKey: c.publicKey,
+      sentTs, nonceStore: this.replyNonces, now: this.now()
+    });
+    if (!v.ok) {
+      const e = new Error(`Controlador ${deviceId}: respuesta sin firma válida (${v.code})`);
+      e.code = v.code;
+      e.status = 502;
+      throw e;
+    }
     let data = null;
-    try { data = raw ? JSON.parse(raw) : null; } catch (_) { data = { raw }; }
+    let parsed = false;
+    try {
+      data = raw ? JSON.parse(raw) : null;
+      parsed = true;
+    } catch (_) { data = { raw }; }
     if (!res.ok) {
       const e = new Error(`Controlador ${deviceId} respondió ${res.status}`);
       e.code = (data && (data.code || data.error)) || `HTTP_${res.status}`;
       e.status = res.status;
       e.body = data;
+      throw e;
+    }
+    if (!parsed || !data || typeof data !== 'object' || Array.isArray(data)) {
+      const e = new Error(`Controlador ${deviceId}: respuesta vacía o inválida`);
+      e.code = 'CONTROLLER_BAD_REPLY';
+      e.status = 502;
       throw e;
     }
     return data;

@@ -12,6 +12,7 @@ const { generateKeyPair, sign, verify } = require('./keys');
 const { signedPayload } = require('./headSignature');
 const { tokenSigningPayload } = require('./cloudClient');
 const { LanVerifier, signRequest } = require('./lanSignCompat');
+const lanSign = require('../lib/lanSign');
 const { Hub, normalizeConfig } = require('./index');
 
 const quietLog = { info() {}, warn() {}, error() {} };
@@ -147,8 +148,11 @@ async function startFakeCloud({ hubPublicKey, refreshToken = 'rt-0', deviceId = 
   return cloud;
 }
 
-/** Controlador falso: verifica la firma del hub y registra lo que recibe. */
-async function startFakeController({ deviceId, hubDeviceId, hubPublicKey, configVersionApplied = 0 }) {
+/**
+ * Controlador falso: verifica la firma del hub, registra lo que recibe y firma sus respuestas con
+ * `privateKey` (la del controlador enrolado en el hub) como el controlador real.
+ */
+async function startFakeController({ deviceId, hubDeviceId, hubPublicKey, privateKey = null, configVersionApplied = 0 }) {
   const ctl = { deviceId, notifies: [], opens: [], approvals: [], statusCalls: 0, rejected: 0, configVersionApplied, openResponse: null, approvalResponse: null };
   const verifier = new LanVerifier({ publicKeyFor: (id) => (id === hubDeviceId ? hubPublicKey : null) });
   const server = http.createServer(async (req, res) => {
@@ -156,6 +160,13 @@ async function startFakeController({ deviceId, hubDeviceId, hubPublicKey, config
     for await (const c of req) parts.push(c);
     const raw = Buffer.concat(parts);
     const v = verifier.verify({ method: req.method, url: req.url, headers: req.headers, body: raw });
+    const ts = v.ok ? lanSign.signedTs(req.headers) : Date.now();
+    const send = (r, status, obj) => {
+      const body = JSON.stringify(obj);
+      const sig = privateKey ? lanSign.signReply({ privateKey, deviceId, method: req.method, path: req.url, body, ts }) : {};
+      r.writeHead(status, { 'content-type': 'application/json', ...sig });
+      r.end(body);
+    };
     if (!v.ok) {
       ctl.rejected += 1;
       return send(res, 401, { code: v.code });

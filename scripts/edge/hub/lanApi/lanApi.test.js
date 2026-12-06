@@ -50,7 +50,7 @@ describe('API LAN del hub para la app de guardia', { skip: k.SKIP }, () => {
     hash = bcrypt.hashSync('clave123', 4);
     hubKeys = k.generateKeyPair();
     ctlKeys = k.generateKeyPair();
-    ctl = await k.startFakeController({ deviceId: 'ctl-a', hubDeviceId: 'hub-1', hubPublicKey: hubKeys.publicKeyPem });
+    ctl = await k.startFakeController({ deviceId: 'ctl-a', hubDeviceId: 'hub-1', hubPublicKey: hubKeys.publicKeyPem, privateKey: ctlKeys.privateKeyPem });
     const dir = k.tmpDir('lg-hub-lanapi-');
     dirs.push(dir);
     built = await k.buildHub({

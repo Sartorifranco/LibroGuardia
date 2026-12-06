@@ -149,7 +149,7 @@ class CommandRouter {
             mode: 'remote',
             commandId: cmd.id
           });
-          const ok = !(r && r.ok === false);
+          const ok = Boolean(r && r.ok === true);
           status = ok ? 'done' : 'failed';
           result = { ok, controllerId: owner.deviceId, ...(r || {}) };
         } catch (err) {

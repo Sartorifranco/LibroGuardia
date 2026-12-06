@@ -14,7 +14,7 @@ describe('hub: reinicio conserva el estado (SQLite temporal)', { skip: k.SKIP },
     const hubKeys = k.generateKeyPair();
     const ctlKeys = k.generateKeyPair();
     const cloud = await k.startFakeCloud({ hubPublicKey: hubKeys.publicKeyPem, deviceId: 'hub-1' });
-    const ctl = await k.startFakeController({ deviceId: 'ctl-a', hubDeviceId: 'hub-1', hubPublicKey: hubKeys.publicKeyPem });
+    const ctl = await k.startFakeController({ deviceId: 'ctl-a', hubDeviceId: 'hub-1', hubPublicKey: hubKeys.publicKeyPem, privateKey: ctlKeys.privateKeyPem });
     const dir = k.tmpDir('lg-hub-restart-');
     dirs.push(dir);
     const controllers = [{ deviceId: 'ctl-a', publicKey: ctlKeys.publicKeyPem, url: ctl.url }];

@@ -14,6 +14,9 @@
  *   body = bytes crudos (vacío → sha256 de ""). Ventana ±60 s. En requests no-GET se rechaza
  *   una firma ya vista dentro de la ventana (anti-replay). Fail-secure ante cualquier dato raro.
  *
+ *   Respuesta firmada (signReply / verifyReply): los mismos headers, firmados por el equipo que
+ *   contesta sobre METHOD y path del pedido, body = bytes de la respuesta y ts = x-mss-ts del pedido.
+ *
  *   Head de la nube: head.sig = base64( Ed25519( canonicalJson({ version, chunks }) ) ) con la clave
  *   `head.keyId`. Los hashes de cada chunk los verifica ChunkStore, así que firmar {version, chunks}
  *   cubre todo el bundle.
@@ -212,6 +215,48 @@ function verifyRequest({ method, path, headers, body = '', resolveKey, nonceStor
   return { ok: true, deviceId: String(deviceId) };
 }
 
+/** `x-mss-ts` de una request o respuesta en ms (acepta segundos); null si falta o no es número. */
+function signedTs(headers) {
+  const raw = headerOf(headers, HEADERS.ts);
+  if (raw === undefined || raw === null || raw === '') return null;
+  let ts = Number(raw);
+  if (!Number.isFinite(ts)) return null;
+  if (ts < 1e12) ts *= 1000;
+  return Math.round(ts);
+}
+
+/**
+ * Respuesta firmada (hub ⇄ controlador): mismos headers y canónico que una request, con METHOD y
+ * path del pedido que se contesta y los bytes exactos de la respuesta. `ts` tiene que ser el
+ * `x-mss-ts` del pedido ya verificado: así la firma queda atada a ese pedido y no sirve para otro.
+ * Si el pedido no se pudo verificar, va la hora local (nunca un ts que eligió el que pidió).
+ */
+function signReply({ privateKey, deviceId, method, path, body = '', ts }) {
+  return signRequest({ privateKey, deviceId, method, path, body, now: ts });
+}
+
+/**
+ * Verifica la respuesta a un pedido propio. Exige la firma del equipo esperado (y solo de ese),
+ * ts ≥ el del pedido (una respuesta a un pedido anterior no sirve) y que la firma no se haya usado.
+ * @param {{method:string, path:string, headers:object, body?:string|Buffer, deviceId:string, publicKey:any,
+ *          sentTs:number, nonceStore?:ReturnType<typeof createNonceStore>, now?:number, windowMs?:number}} p
+ * @returns {{ok:true, deviceId:string} | {ok:false, code:string, message:string}}
+ */
+function verifyReply({ method, path, headers, body = '', deviceId, publicKey, sentTs, nonceStore = null, now = Date.now(), windowMs = WINDOW_MS }) {
+  const v = verifyRequest({
+    method, path, headers, body, resolveKey: (id) => (id === String(deviceId) ? publicKey : null), now, windowMs
+  });
+  if (!v.ok) return v;
+  const ts = signedTs(headers);
+  if (ts === null || !Number.isFinite(Number(sentTs)) || ts < Number(sentTs)) {
+    return { ok: false, code: 'LAN_SIG_REPLAY', message: 'Respuesta de un pedido anterior' };
+  }
+  if (nonceStore && !nonceStore.check(`reply|${v.deviceId}|${headerOf(headers, HEADERS.sig)}`, Number(now))) {
+    return { ok: false, code: 'LAN_SIG_REPLAY', message: 'Respuesta repetida' };
+  }
+  return v;
+}
+
 /** Misma API que LanVerifier del hub (lanSignCompat), para poder unificar. */
 class LanVerifier {
   constructor({ publicKeyFor, windowMs = WINDOW_MS, now = () => Date.now() }) {
@@ -265,7 +310,7 @@ function serverTimeFrom(headers) {
 
 /**
  * fetch firmado (Node 20+). El body se serializa una sola vez y se firma exacto.
- * @returns {Promise<{status:number, ok:boolean, data:any, headers:Headers, rttMs:number, sentAtMs:number, serverTimeMs:number|null}>}
+ * @returns {Promise<{status:number, ok:boolean, data:any, text:string, headers:Headers, rttMs:number, sentAtMs:number, serverTimeMs:number|null}>}
  */
 async function signedFetch(url, {
   method = 'GET', body, privateKey, keyId, deviceId, timeoutMs = 10000, fetchFn = globalThis.fetch, now = () => Date.now()
@@ -297,6 +342,7 @@ async function signedFetch(url, {
     status: res.status,
     ok: res.status >= 200 && res.status < 300,
     data,
+    text,
     headers: res.headers,
     rttMs: now() - t0,
     sentAtMs: t0,
@@ -321,6 +367,9 @@ module.exports = {
   signRequest,
   verifyRequest,
   createNonceStore,
+  signedTs,
+  signReply,
+  verifyReply,
   LanVerifier,
   headSigningText,
   signHead,
