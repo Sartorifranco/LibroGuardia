@@ -23,8 +23,8 @@ describe('hub: eventos de controladores y subida a la nube', { skip: k.SKIP }, (
     built = await k.buildHub({
       dir, cloud, cloudKeys, hubKeys,
       controllers: [
-        { deviceId: 'ctl-a', publicKey: ctlKeys.publicKeyPem, url: 'http://127.0.0.1:9' },
-        { deviceId: 'ctl-b', publicKey: ctlBKeys.publicKeyRaw, url: 'http://127.0.0.1:9' }
+        { deviceId: 'ctl-a', publicKey: ctlKeys.publicKeyPem, url: 'http://127.0.0.1:9', doorIds: ['p1'] },
+        { deviceId: 'ctl-b', publicKey: ctlBKeys.publicKeyRaw, url: 'http://127.0.0.1:9', doorIds: ['p3'] }
       ]
     });
   });
@@ -49,7 +49,7 @@ describe('hub: eventos de controladores y subida a la nube', { skip: k.SKIP }, (
     assert.equal(r2.body.ackSeq, 4);
     assert.equal(r2.body.inserted, 1);
     assert.equal(r2.body.duplicates, 3);
-    const r3 = await push('ctl-b', ctlBKeys, k.mkEvents('ctl-b', 1, 2), { configVersionApplied: 7 });
+    const r3 = await push('ctl-b', ctlBKeys, k.mkEvents('ctl-b', 1, 2, { doorId: 'p3' }), { configVersionApplied: 7 });
     assert.equal(r3.body.ackSeq, 2);
     const st = built.hub.edge.journal.stats();
     assert.equal(st.total, 6);
@@ -82,7 +82,7 @@ describe('hub: eventos de controladores y subida a la nube', { skip: k.SKIP }, (
 
   it('subida en lotes ≤200 por hub_seq contiguo y ack de cada lote', async () => {
     built.hub.ingestFromController('ctl-a', { events: k.mkEvents('ctl-a', 1, 300) });
-    built.hub.ingestFromController('ctl-b', { events: k.mkEvents('ctl-b', 1, 150) });
+    built.hub.ingestFromController('ctl-b', { events: k.mkEvents('ctl-b', 1, 150, { doorId: 'p3' }) });
     const r = await built.hub.uploader.flush();
     assert.equal(r.uploaded, 450);
     assert.equal(r.batches, 3);
