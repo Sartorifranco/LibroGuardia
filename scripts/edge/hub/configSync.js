@@ -13,6 +13,7 @@
  */
 
 const { readMeta, writeMeta } = require('../lib/db/migrations');
+const { seal } = require('../lib/configSeal');
 
 const MAX_NAMES_PER_REQUEST = 25;
 
@@ -174,6 +175,22 @@ class ConfigSync {
       if (c) out[name] = { v: c.version, hash: c.hash, body: c.body };
     }
     return out;
+  }
+
+  /**
+   * Respuesta de GET /edge/config/chunks: los cuerpos llevan la clave de credenciales y los hashes
+   * de identidad, así que nunca salen en claro. Van sellados a la clave enrolada del equipo que
+   * firmó la request (`deviceId` ya verificado por el LanVerifier).
+   */
+  sealedChunksForController(deviceId, names) {
+    const publicKey = this.controllers.publicKeyFor(deviceId);
+    if (!publicKey) {
+      const err = new Error(`Equipo "${deviceId}" no autorizado`);
+      err.status = 403;
+      err.code = 'DEVICE_NOT_ENROLLED';
+      throw err;
+    }
+    return { sealed: seal({ chunks: this.chunksForController(names) }, { publicKey, deviceId }) };
   }
 }
 

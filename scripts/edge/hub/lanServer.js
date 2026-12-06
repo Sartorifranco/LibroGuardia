@@ -6,7 +6,8 @@
  * Para controladores (requests firmadas Ed25519, solo equipos de la allowlist):
  *   POST /edge/events           { deviceId, events:[{id, seq, ...}], configVersionApplied? } → { ackSeq }
  *   GET  /edge/config/head      → head firmado por la nube (el último aplicado)
- *   GET  /edge/config/chunks?names=a,b → { chunks:{ name:{v, hash, body} } }
+ *   GET  /edge/config/chunks?names=a,b → { sealed } = { chunks:{ name:{v, hash, body} } } cifrado a la
+ *                                        clave del equipo que firmó (lib/configSeal.js)
  * Público en la LAN:
  *   GET  /edge/status           estado resumido del hub (sin secretos)
  *   /api/*                      API LAN de la app de guardia (lanApi/). Lo que no está en el contrato: 501.
@@ -116,7 +117,7 @@ function createLanServer({ hub, verifier, staticDir = null, log = console }) {
       if (method === 'GET' && pathname === '/edge/config/chunks') {
         const q = new URL(url, 'http://hub').searchParams.get('names') || '';
         const names = q.split(',').map((s) => s.trim()).filter(Boolean);
-        return sendJson(res, 200, { chunks: hub.configSync.chunksForController(names) });
+        return sendJson(res, 200, hub.configSync.sealedChunksForController(v.deviceId, names));
       }
       return sendJson(res, 404, { code: 'NOT_FOUND' });
     }

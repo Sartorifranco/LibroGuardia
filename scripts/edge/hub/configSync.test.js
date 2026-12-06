@@ -3,6 +3,7 @@
 const { describe, it, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const k = require('./_hubkit');
+const configSeal = require('../lib/configSeal');
 
 const ch = (id, name) => ({ cardholders: [{ id, status: 'active', name, credentials: [{ type: 'dni', valueHash: `h_${id}`, status: 'active' }] }] });
 
@@ -108,8 +109,12 @@ describe('hub: sync de configuración', { skip: k.SKIP }, () => {
 
     const chunks = await k.ctlRequest(built.url, { path: '/edge/config/chunks?names=ch-01,operators,doors', deviceId: 'ctl-a', privateKey: ctlKeys.privateKey });
     assert.equal(chunks.status, 200);
-    assert.deepEqual(Object.keys(chunks.body.chunks).sort(), ['ch-01', 'doors']);
-    assert.equal(chunks.body.chunks['ch-01'].hash, cloud.head.chunks['ch-01'].hash);
+    assert.equal(chunks.body.chunks, undefined, 'los cuerpos no viajan en claro');
+    assert.ok(!JSON.stringify(chunks.body).includes('h_per_1'));
+    const opened = configSeal.open(chunks.body.sealed, { privateKey: ctlKeys.privateKey, deviceId: 'ctl-a' });
+    assert.deepEqual(Object.keys(opened.chunks).sort(), ['ch-01', 'doors']);
+    assert.equal(opened.chunks['ch-01'].hash, cloud.head.chunks['ch-01'].hash);
+    assert.throws(() => configSeal.open(chunks.body.sealed, { privateKey: otherKeys.privateKey, deviceId: 'ctl-a' }));
 
     const unsigned = await k.ctlRequest(built.url, { path: '/edge/config/head' });
     assert.equal(unsigned.status, 401);

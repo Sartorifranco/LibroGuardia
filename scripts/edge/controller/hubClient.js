@@ -5,13 +5,14 @@
  *
  * Contrato con el hub (scripts/edge/hub/lanServer.js):
  *   GET  /edge/config/head                → head firmado por la nube (404 NO_CONFIG si no tiene)
- *   GET  /edge/config/chunks?names=a,b    → { chunks:{ a:{v, hash, body}, ... } }
+ *   GET  /edge/config/chunks?names=a,b    → { sealed } (lib/configSeal.js) que abre a { chunks:{ a:{v, hash, body}, ... } }
  *   POST /edge/events  { deviceId, configVersionApplied, status, events:[...] } → { ackSeq }
  *        (events vacío = heartbeat cada heartbeatMs: el hub lo usa como lastSeenAt)
  * La hora del hub se toma de `x-mss-time` (ms) o del header estándar `Date`.
  */
 
 const lanSign = require('../lib/lanSign');
+const configSeal = require('../lib/configSeal');
 
 class HubError extends Error {
   constructor(message, { status = 0, code = 'HUB_ERROR', data = null } = {}) {
@@ -119,9 +120,22 @@ class HubClient {
     }
   }
 
-  /** → { chunks: { name: {v, hash, body} } } */
-  getChunks(names = []) {
-    return this.request('GET', `/edge/config/chunks?names=${encodeURIComponent(names.join(','))}`);
+  /**
+   * → { chunks: { name: {v, hash, body} } }. El hub los manda sellados a la clave de este equipo;
+   * una respuesta en claro se rechaza (nunca se acepta config con credenciales sin cifrar).
+   */
+  async getChunks(names = []) {
+    const data = await this.request('GET', `/edge/config/chunks?names=${encodeURIComponent(names.join(','))}`);
+    if (!data || typeof data !== 'object' || !data.sealed) {
+      this.lastError = 'Config del hub sin cifrar';
+      throw new HubError('El hub mandó la config sin cifrar: se rechaza', { code: 'CONFIG_NOT_SEALED' });
+    }
+    try {
+      return configSeal.open(data.sealed, { privateKey: this.privateKey, deviceId: this.deviceId });
+    } catch (err) {
+      this.lastError = err.message;
+      throw new HubError(`Config del hub ilegible: ${err.message}`, { code: 'CONFIG_SEAL_INVALID' });
+    }
   }
 
   pushEvents(payload) {

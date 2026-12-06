@@ -30,7 +30,7 @@ const ev = edge.journal.append({ doorId, side, type: 'access', decision, reason,
 - `grants-YYYYMMDD`: `{ grants:[{id, cardholderId, doors:[...] | '*', from, to, source, refId, scheduleId?}] }`.
 - `passes`: `{ passes:[{id (qrId), dni | dniHash, doors, validFrom, validTo, ...}], revoked:[ids] }` (la tabla `revocations` sale de acá; `passes.dni` indexa `dni ?? dniHash`: con clave del sitio el motor busca por `hashCredential('dni', dni, key)`).
 - `operators` (solo hub): `{ operators:[{username, hash, passwordVersion, perms, posts}] }`.
-- `secrets` (hub y controlador): `{ secrets:{credentialKey, keyId, alg} }` → meta `credential_key`, `credential_key_id`, `credential_key_alg` (nunca a logs ni al journal). Es parte del todo-o-nada de `applyHead`: sin él un sitio con clave no reconoce ningún DNI. El hub lo sirve solo a controladores enrolados (LAN firmada). TODO fase 2: cifrado a la clave de cada equipo.
+- `secrets` (hub y controlador): `{ secrets:{credentialKey, keyId, alg} }` → meta `credential_key`, `credential_key_id`, `credential_key_alg` (nunca a logs ni al journal). Es parte del todo-o-nada de `applyHead`: sin él un sitio con clave no reconoce ningún DNI. El hub lo sirve solo a controladores enrolados (LAN firmada), sellado a la clave pública de cada equipo (`lib/configSeal.js`).
 
 Fechas: ms epoch, ISO o `{_seconds}` → se guardan en ms. `rights` se materializa solo para las puertas del equipo (`myDoorIds`; si no se pasa, las de `doors[].controllerId === deviceId`; hub = todas). `accessAll` (D7) queda como flag de la persona, sin filas: el motor lo lee de `cardholder(id).accessAll`. Un grupo con `doors:'*'` sí genera filas, acotadas a las puertas del equipo. Horario por defecto `24x7` (builtin si no viene en el chunk).
 
