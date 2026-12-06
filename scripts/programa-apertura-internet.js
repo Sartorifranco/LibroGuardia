@@ -46,6 +46,16 @@ const CONFIG_FILE_NAMES = [
 ];
 const MAX_BODY_BYTES = 16 * 1024;
 
+// Plazos y tope: una conexión que no termina el pedido se corta sola, y nadie
+// puede acaparar el puente abriendo conexiones colgadas. Node revisa los
+// plazos cada CONNECTIONS_CHECK_MS (por defecto 30 s, más que el plazo).
+const HEADERS_TIMEOUT_MS = 10 * 1000;
+const REQUEST_TIMEOUT_MS = 30 * 1000;
+const SOCKET_IDLE_TIMEOUT_MS = 30 * 1000;
+const CONNECTIONS_CHECK_MS = 1000;
+const MAX_CONNECTIONS = 64;
+const MAX_CONNECTIONS_PER_ADDRESS = 8;
+
 const loadFileConfig = (dir = __dirname) => {
   for (const name of CONFIG_FILE_NAMES) {
     const configPath = path.join(dir, name);
@@ -267,9 +277,46 @@ const handleHealth = () => ({
   body: { status: 'ok', service: 'sr201-bridge', version: BRIDGE_VERSION }
 });
 
-const sendJson = (res, statusCode, payload) => {
-  res.writeHead(statusCode, { 'Content-Type': 'application/json' });
+const sendJson = (res, statusCode, payload, { close = false } = {}) => {
+  const headers = { 'Content-Type': 'application/json' };
+  if (close) headers.Connection = 'close';
+  res.writeHead(statusCode, headers);
   res.end(JSON.stringify(payload));
+};
+
+// Sin Bearer válido no se lee el cuerpo: se contesta y se cierra la conexión.
+const rejectWithoutBearer = (settings, req, res) => {
+  if (isBearerAuthorized(settings.secret, req.headers)) return false;
+  sendJson(res, 401, { message: 'No autorizado' }, { close: true });
+  return true;
+};
+
+const isLoopbackAddress = (address) => {
+  const addr = String(address || '').replace(/^::ffff:/, '');
+  return addr === '::1' || addr.startsWith('127.');
+};
+
+/**
+ * Tope de conexiones por dirección remota (equipos de la LAN). Loopback (el
+ * conector del túnel en la misma PC) solo queda bajo el tope general.
+ */
+const limitConnectionsPerAddress = (server, max) => {
+  const counts = new Map();
+  server.on('connection', (socket) => {
+    const address = socket.remoteAddress;
+    if (!address || isLoopbackAddress(address)) return;
+    const count = (counts.get(address) || 0) + 1;
+    if (count > max) {
+      socket.destroy();
+      return;
+    }
+    counts.set(address, count);
+    socket.once('close', () => {
+      const left = (counts.get(address) || 1) - 1;
+      if (left > 0) counts.set(address, left);
+      else counts.delete(address);
+    });
+  });
 };
 
 const readBody = (req) => new Promise((resolve, reject) => {
@@ -288,8 +335,24 @@ const readBody = (req) => new Promise((resolve, reject) => {
   req.on('error', reject);
 });
 
+// A una conexión que venció el plazo no se le contesta (puede no estar leyendo):
+// se corta con RST para liberar el socket enseguida.
+const dropClientOnError = (err, socket) => {
+  if (err?.code === 'ERR_HTTP_REQUEST_TIMEOUT' || !socket.writable) {
+    if (typeof socket.resetAndDestroy === 'function') socket.resetAndDestroy();
+    else socket.destroy();
+    return;
+  }
+  socket.write('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n');
+  socket.destroy();
+};
+
 const createBridgeServer = (settings, { deps = defaultDeps(), nonces = createNonceStore() } = {}) => {
-  const server = http.createServer(async (req, res) => {
+  const server = http.createServer({
+    headersTimeout: HEADERS_TIMEOUT_MS,
+    requestTimeout: REQUEST_TIMEOUT_MS,
+    connectionsCheckingInterval: CONNECTIONS_CHECK_MS
+  }, async (req, res) => {
     const url = new URL(req.url, 'http://localhost');
     try {
       if (req.method === 'GET' && url.pathname === '/health') {
@@ -299,6 +362,7 @@ const createBridgeServer = (settings, { deps = defaultDeps(), nonces = createNon
       if (url.pathname === '/status' && (req.method === 'GET' || req.method === 'POST')) {
         let params = { host: url.searchParams.get('host'), port: url.searchParams.get('port') };
         if (req.method === 'POST') {
+          if (rejectWithoutBearer(settings, req, res)) return undefined;
           try {
             params = parseJsonBody(await readBody(req));
           } catch (err) {
@@ -309,6 +373,7 @@ const createBridgeServer = (settings, { deps = defaultDeps(), nonces = createNon
         return sendJson(res, out.status, out.body);
       }
       if (req.method === 'POST' && url.pathname === '/pulse') {
+        if (rejectWithoutBearer(settings, req, res)) return undefined;
         let rawBody;
         try {
           rawBody = await readBody(req);
@@ -324,9 +389,10 @@ const createBridgeServer = (settings, { deps = defaultDeps(), nonces = createNon
     }
   });
 
-  server.requestTimeout = 0;
-  server.headersTimeout = 0;
-  server.timeout = 0;
+  server.timeout = SOCKET_IDLE_TIMEOUT_MS;
+  server.maxConnections = MAX_CONNECTIONS;
+  server.on('clientError', dropClientOnError);
+  limitConnectionsPerAddress(server, MAX_CONNECTIONS_PER_ADDRESS);
   return server;
 };
 

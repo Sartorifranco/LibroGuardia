@@ -48,7 +48,12 @@ const isAuthorized = (req) => {
   return header === `Bearer ${BRIDGE_SECRET}`;
 };
 
-const server = http.createServer(async (req, res) => {
+// Plazos finitos: una conexión colgada no puede quedar abierta para siempre.
+const server = http.createServer({
+  headersTimeout: 10 * 1000,
+  requestTimeout: 30 * 1000,
+  connectionsCheckingInterval: 1000
+}, async (req, res) => {
   if (req.method === 'GET' && (req.url === '/health' || req.url.startsWith('/health?'))) {
     return sendJson(res, 200, {
       status: 'ok',
@@ -157,9 +162,16 @@ const server = http.createServer(async (req, res) => {
   });
 });
 
-server.requestTimeout = 0;
-server.headersTimeout = 0;
-server.timeout = 0;
+server.timeout = 30 * 1000;
+server.on('clientError', (err, socket) => {
+  if (err?.code === 'ERR_HTTP_REQUEST_TIMEOUT' || !socket.writable) {
+    if (typeof socket.resetAndDestroy === 'function') socket.resetAndDestroy();
+    else socket.destroy();
+    return;
+  }
+  socket.write('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n');
+  socket.destroy();
+});
 
 server.listen(PORT, HOST, () => {
   console.log(`SR201 bridge escuchando en http://${HOST}:${PORT}`);
