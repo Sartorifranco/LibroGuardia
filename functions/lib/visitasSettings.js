@@ -1,17 +1,17 @@
 /**
  * settings/visitas: quién puede invitar visitas (docs/VISITAS-DISENO.md §3.0).
  *  - dominiosAnfitrion: mails permitidos para invitar (default ['bacarsa.com.ar']).
- * Se cachea en memoria 5 min (tope de costo: no leer Firestore en cada request).
+ * Se lee de Firestore en cada uso, sin cache por proceso: decide quién emite un
+ * pase, y un dominio que se saca tiene que dejar de valer en todas las
+ * instancias apenas se guarda. Solo se lee al crear/editar una visita o una
+ * solicitud y al abrir la configuración (1 lectura por acción, sin polling).
  */
 
 const { db, FieldValue } = require('../firestore');
 
 const SETTINGS_DOC = 'visitas';
 const DEFAULT_DOMINIOS = Object.freeze(['bacarsa.com.ar']);
-const CACHE_MS = 5 * 60 * 1000;
 const DOMAIN_RE = /^[a-z0-9-]+(\.[a-z0-9-]+)+$/;
-
-let cache = null;
 
 const normalizeDominios = (list) => {
   if (!Array.isArray(list)) return null;
@@ -25,12 +25,9 @@ const normalizeSettings = (raw = {}) => {
   return { dominiosAnfitrion: dominios && dominios.length ? dominios : [...DEFAULT_DOMINIOS] };
 };
 
-const getVisitasSettings = async ({ now = Date.now() } = {}) => {
-  if (cache && now - cache.at < CACHE_MS) return cache.value;
+const getVisitasSettings = async () => {
   const snap = await db.collection('settings').doc(SETTINGS_DOC).get();
-  const value = normalizeSettings(snap.exists ? snap.data() : {});
-  cache = { at: now, value };
-  return value;
+  return normalizeSettings(snap.exists ? snap.data() : {});
 };
 
 /** @returns {Promise<{ error: string }|{ settings: object }>} */
@@ -43,12 +40,8 @@ const saveVisitasSettings = async (input = {}) => {
     dominiosAnfitrion: dominios,
     updatedAt: FieldValue.serverTimestamp()
   }, { merge: true });
-  const value = normalizeSettings({ dominiosAnfitrion: dominios });
-  cache = { at: Date.now(), value };
-  return { settings: value };
+  return { settings: normalizeSettings({ dominiosAnfitrion: dominios }) };
 };
-
-const clearVisitasSettingsCache = () => { cache = null; };
 
 const hostEmailOf = (user = {}) => {
   const candidates = [user.email, user.username, user.id];
@@ -89,11 +82,9 @@ const checkVisitHost = async (user, { role } = {}) => {
 
 module.exports = {
   DEFAULT_DOMINIOS,
-  CACHE_MS,
   EMAIL_NOT_VERIFIED_MESSAGE,
   getVisitasSettings,
   saveVisitasSettings,
-  clearVisitasSettingsCache,
   hostEmailOf,
   isHostEmailAllowed,
   hostDomainMessage,
