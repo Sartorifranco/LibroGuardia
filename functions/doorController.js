@@ -509,14 +509,24 @@ const openDoor = async ({
   authMethod = null,
   movementType = 'ingreso',
   pulseSeconds = null,
-  pulseMode = null
+  pulseMode = null,
+  /** Puerta ya resuelta (y autorizada) por quien llama: se pulsa esa, sin volver a buscarla. */
+  door: boundDoor = null,
+  doorsConfig: boundDoorsConfig = null
 }) => {
+  if (boundDoor && (!boundDoorsConfig || (doorId && doorId !== boundDoor.id))) {
+    const error = new Error('Puerta autorizada inconsistente: no se abrió ninguna puerta.');
+    error.status = 409;
+    throw error;
+  }
+
   const [globalConfig, doorsConfig] = await Promise.all([
     getAccessControlConfig(),
-    getDoorsConfig()
+    boundDoor ? boundDoorsConfig : getDoorsConfig()
   ]);
 
   const door = (() => {
+    if (boundDoor) return boundDoor;
     if (doorId) {
       const exact = findDoorById(doorsConfig, doorId);
       if (exact) return exact;

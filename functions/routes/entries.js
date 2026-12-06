@@ -175,7 +175,8 @@ router.post('/api/entries', auth, requirePermission('entries.create'), async (re
         entrySource: entrySource || 'manual',
         entryId: ref.id,
         username: req.user.id,
-        allowManualOverride: entrySource === 'manual' ? manualOverrideAllowed : null
+        allowManualOverride: entrySource === 'manual' ? manualOverrideAllowed : null,
+        doorId: req.body?.doorId || null
       });
 
       const accessPatch = {

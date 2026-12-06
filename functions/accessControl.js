@@ -578,6 +578,7 @@ const evaluatePersonalAccess = async ({
   entrySource = 'manual',
   allowManualOverride = null,
   guardId = null,
+  doorId = null,
   referenceDate = getArgentinaDateParts().dateString
 }) => {
   const config = await getAccessControlConfig();
@@ -620,7 +621,8 @@ const evaluatePersonalAccess = async ({
     nombre: nombreParsed,
     apellido,
     tipoMovimiento: movementType,
-    referenceDate: new Date(`${referenceDate}T12:00:00`)
+    referenceDate: new Date(`${referenceDate}T12:00:00`),
+    doorId
   });
 
   const result = decision;
@@ -657,21 +659,31 @@ const triggerAccessIfAuthorized = async ({
   entryId,
   username,
   allowManualOverride = null,
-  doorId = null,
-  readerId = null
+  doorId = null
 }) => {
   const { openDoor } = require('./doorController');
+  const { getDoorsConfig, findDoorById } = require('./lib/doorsConfig');
+
+  // La puerta se resuelve una sola vez: la misma que se valida contra la lista
+  // de la persona es la que se pulsa. Sin puerta indicada no se abre ninguna
+  // (nunca la puerta por defecto).
+  const requestedDoorId = String(doorId || '').trim() || null;
+  const doorsConfig = requestedDoorId ? await getDoorsConfig() : null;
+  const door = requestedDoorId ? findDoorById(doorsConfig, requestedDoorId) : null;
+
   const access = await evaluatePersonalAccess({
     movementType,
     idNumber,
     name,
     entrySource,
     allowManualOverride,
-    guardId: username
+    guardId: username,
+    doorId: requestedDoorId
   });
   const config = access.config;
 
-  if (!access.authorized || movementType !== config.triggerOn) {
+  // Solo ingresos: el egreso no valida la lista de puertas de la persona.
+  if (!access.authorized || movementType !== 'ingreso' || movementType !== config.triggerOn) {
     await logAccessEvent({
       type: 'denied',
       movementType,
@@ -683,7 +695,7 @@ const triggerAccessIfAuthorized = async ({
       reason: access.reason,
       authorizationType: access.authorizationType,
       relayTriggered: false,
-      doorId: doorId || null
+      doorId: requestedDoorId
     });
     return { ...access, relay: { triggered: false, skipped: true } };
   }
@@ -701,7 +713,7 @@ const triggerAccessIfAuthorized = async ({
       authorizationType: access.authorizationType,
       relayTriggered: false,
       note: 'Autorizado pero el relevador está deshabilitado',
-      doorId: doorId || null
+      doorId: requestedDoorId
     });
     return {
       ...access,
@@ -709,10 +721,32 @@ const triggerAccessIfAuthorized = async ({
     };
   }
 
+  if (!door) {
+    const note = requestedDoorId
+      ? 'Autorizado, pero la puerta indicada no existe o está inactiva: no se abrió ninguna puerta'
+      : 'Autorizado, pero no se indicó puerta: no se abrió ninguna puerta';
+    await logAccessEvent({
+      type: 'authorized',
+      movementType,
+      idNumber,
+      name: access.displayName || name,
+      entrySource,
+      entryId,
+      username,
+      reason: access.reason,
+      authorizationType: access.authorizationType,
+      relayTriggered: false,
+      note,
+      doorId: requestedDoorId
+    });
+    return { ...access, relay: { triggered: false, skipped: true, message: note } };
+  }
+
   try {
     const openResult = await openDoor({
-      doorId,
-      readerId,
+      door,
+      doorsConfig,
+      doorId: door.id,
       username,
       personId: access.master?.personId || null,
       entryId,
@@ -733,7 +767,7 @@ const triggerAccessIfAuthorized = async ({
       authorizationType: access.authorizationType,
       relayTriggered: false,
       relayError: err.message,
-      doorId: doorId || null
+      doorId: requestedDoorId
     });
     return {
       ...access,
