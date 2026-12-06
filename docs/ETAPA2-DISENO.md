@@ -100,7 +100,7 @@ Id de evento `${deviceId}:${seq}` (idempotencia de punta a punta). Retención lo
 ## 4. Sincronización
 
 - **Nube → hub**: `onSnapshot` sobre `compiled/head`; lee solo chunks con hash distinto; verifica firma y hash. Fallback GET `/api/edge/v1/head` cada 5 min.
-- **Hub → controladores** (LAN): `POST /edge/config/notify` + `GET /edge/config/chunks`; el bundle sigue firmado por la nube (un hub comprometido no puede inventar derechos); requests firmadas Ed25519 con ventana de 60 s; ack `configVersionApplied` visible en Admin.
+- **Hub → controladores** (LAN): `POST /edge/config/notify` + `GET /edge/config/chunks`; el bundle sigue firmado por la nube (un hub comprometido no puede inventar derechos); requests firmadas Ed25519 con ventana de 60 s; la respuesta de `chunks` (clave de credenciales, hashes de identidad) va sellada a la clave del equipo que la pidió (X25519 + AES-256-GCM, `scripts/edge/lib/configSeal.js`) y el controlador rechaza una en claro; ack `configVersionApplied` visible en Admin.
 - **Eventos**: controlador → hub (push + backoff, ack por seq) → nube en lotes ≤200 cada 2 min (alarmas inmediatas) vía `POST /api/edge/v1/events` → journal + proyecciones + cursor, responde `ackHubSeq`.
 - **Comandos**: nube → `commands/{id}` → hub → controlador → resultado real (`relayConfirmed`, `doorOpened` por DPS). Desde la LAN: guardia → hub → controlador sin nube, auditado.
 - **Identidad de equipos** (reemplaza usuarios kiosk): Admin crea equipo → código de enrolamiento de un uso (10 min, QR) → `mss-edge enroll <código>` genera par Ed25519 → `deviceId` + refresh token (la nube guarda el hash) → JWT de 1 h y, para el hub, custom token Firebase `{siteId, deviceId, kind}`. "Reemplazar equipo" hereda puertas y revoca el anterior.

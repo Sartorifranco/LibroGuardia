@@ -15,8 +15,8 @@
  * - `secrets` ({secrets:{credentialKey, keyId, alg}}, clave HMAC de credenciales del sitio): lo
  *   guardan hub y controlador (tabla chunks + meta `credential_key*`), nunca va a logs/journal.
  *   Sin él un sitio con clave no puede reconocer ningún DNI: es parte del todo-o-nada.
- *   El hub solo lo sirve a controladores enrolados (requests LAN firmadas).
- *   TODO fase 2: cifrado a la clave pública de cada equipo.
+ *   El hub solo lo sirve a controladores enrolados (requests LAN firmadas), sellado a la clave
+ *   pública de cada equipo (lib/configSeal.js).
  */
 
 const crypto = require('crypto');

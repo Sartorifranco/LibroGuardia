@@ -6,6 +6,7 @@ const fs = require('fs');
 const http = require('http');
 const path = require('path');
 const lanSign = require('../lib/lanSign');
+const configSeal = require('../lib/configSeal');
 const { SKIP, createTestController } = require('./_fixture');
 const { createLanServer } = require('./lanApi');
 const { HubClient, EdgeClock } = require('./hubClient');
@@ -103,6 +104,7 @@ describe('HubClient: requests firmadas y desfase de reloj', () => {
   it('el hub verifica la firma del controlador y su hora corrige el reloj', async () => {
     const ctlKey = lanSign.generateKeyPair();
     let skew = 0;
+    let plainChunks = false;
     const seen = [];
     const hubServer = http.createServer((req, res) => {
       const chunks = [];
@@ -113,8 +115,12 @@ describe('HubClient: requests firmadas y desfase de reloj', () => {
           resolveKey: (id) => (id === 'ctl-x' ? ctlKey.publicKeyB64 : null)
         });
         seen.push({ url: req.url, ok: v.ok });
+        const isChunks = req.url.startsWith('/edge/config/chunks');
+        const body = !v.ok ? { code: v.code }
+          : isChunks && !plainChunks ? { sealed: configSeal.seal({ chunks: { doors: { v: 1, hash: 'h', body: {} } } }, { publicKey: ctlKey.publicKeyB64, deviceId: v.deviceId }) }
+            : { head: { version: 1 }, chunks: {}, ackSeq: 0 };
         res.writeHead(v.ok ? 200 : 401, { 'content-type': 'application/json', 'x-mss-time': String(Date.now() + skew) });
-        res.end(JSON.stringify(v.ok ? { head: { version: 1 }, chunks: {}, ackSeq: 0 } : { code: v.code }));
+        res.end(JSON.stringify(body));
       });
     });
     const port = await listen(hubServer);
@@ -122,7 +128,8 @@ describe('HubClient: requests firmadas y desfase de reloj', () => {
       const clock = new EdgeClock({ trusted: 'auto' });
       const hub = new HubClient({ url: `http://127.0.0.1:${port}`, deviceId: 'ctl-x', privateKey: ctlKey.privateKeyPem, clock });
       assert.equal(clock.trusted(), false, 'sin muestra todavía');
-      await hub.getChunks(['doors', 'ch-01']);
+      const got = await hub.getChunks(['doors', 'ch-01']);
+      assert.deepEqual(Object.keys(got.chunks), ['doors']);
       assert.equal(seen[0].url, '/edge/config/chunks?names=doors%2Cch-01');
       assert.equal(seen[0].ok, true);
       assert.equal(clock.trusted(), true);
@@ -134,6 +141,8 @@ describe('HubClient: requests firmadas y desfase de reloj', () => {
       assert.equal(clock.quality(), 'drift');
       const bad = new HubClient({ url: `http://127.0.0.1:${port}`, deviceId: 'ctl-otro', privateKey: ctlKey.privateKeyPem });
       await assert.rejects(bad.getChunks(), (err) => err.status === 401);
+      plainChunks = true;
+      await assert.rejects(hub.getChunks(['doors']), (err) => err.code === 'CONFIG_NOT_SEALED');
     } finally {
       hubServer.close();
     }

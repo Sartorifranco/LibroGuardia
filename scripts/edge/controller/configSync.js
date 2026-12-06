@@ -16,7 +16,7 @@
  * el ChunkStore como cualquier otro chunk (todo-o-nada: sin ella un sitio con clave no reconoce
  * ningún DNI, así que se sigue con la config anterior). El motor la lee de `snap.credentialKey()`.
  * Si el hub no la entrega → alarma `credential_key_missing` (una vez por versión).
- * TODO fase 2: chunk cifrado a la clave del equipo.
+ * El hub manda los chunks sellados a la clave de este equipo; HubClient los abre (lib/configSeal.js).
  */
 
 const { ChunkHashError } = require('../lib/db/chunkStore');
