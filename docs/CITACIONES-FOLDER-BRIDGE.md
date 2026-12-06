@@ -64,7 +64,7 @@ Config de ejemplo: `scripts/citaciones-bridge.config.example.json`.
 | `bridgeSecret` | Sí | Mismo valor que Admin → Citaciones bridge (Bearer) |
 | `fileNamePrefix` | No | Solo archivos cuyo nombre empiece así (ej. `Citaciones_`) |
 | `fileExtensions` | No | Default `[".xlsx",".xls",".csv"]` |
-| `defaults.type` | No | Tipo de autorización al sync (default `citacion`) |
+| `defaults.type` | No | Se ignora: toda fila de la planilla queda como citación de un solo día. Permanentes y visitas se cargan a mano desde admin. |
 | `defaults.company` | No | Empresa por defecto (ej. `Transporte`) |
 | `stableMs` | No | Ms de estabilidad del archivo antes de leerlo (default `2500`) |
 | `pauseBetweenFilesMs` | No | Pausa entre archivos (default `3000`) |

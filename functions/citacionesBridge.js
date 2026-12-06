@@ -170,6 +170,41 @@ const deactivateOrphanAuthorizations = async (previousBatchId, previousDates, ne
   return deactivated;
 };
 
+/**
+ * Cada planilla diaria trae otro nombre, así que el reemplazo por archivo no
+ * alcanza. Lo importado por otra planilla se da de baja si su día ya pasó o si
+ * no es una citación de un solo día (registros viejos con tipo o vigencia
+ * sacados de la planilla). Las citaciones de hoy en adelante se mantienen.
+ */
+const revokeStaleImportedAuthorizations = async (currentBatchId, today = todayDateString()) => {
+  const snap = await db.collection('authorizations')
+    .where('source', '==', 'import')
+    .where('active', '==', true)
+    .get();
+
+  let revoked = 0;
+  for (const doc of snap.docs) {
+    const data = doc.data() || {};
+    if (!data.importBatchId && !data.importSource) continue;
+    if (currentBatchId && data.importBatchId === currentBatchId) continue;
+
+    const day = data.appointmentDate || data.startDate || '';
+    const dayBoundedCitation = data.type === 'citacion'
+      && Boolean(day)
+      && (data.endDate || day) === day;
+    if (dayBoundedCitation && day >= today) continue;
+
+    await doc.ref.update({
+      active: false,
+      revokedAt: FieldValue.serverTimestamp(),
+      revokedBy: dayBoundedCitation ? 'import_expired' : 'import_not_day_bounded',
+      updatedAt: FieldValue.serverTimestamp()
+    });
+    revoked += 1;
+  }
+  return revoked;
+};
+
 const upsertAuthorizationRows = async (rows, meta = {}) => {
   let created = 0;
   let updated = 0;
@@ -515,6 +550,7 @@ const syncAuthorizationsFromBridge = async (payload = {}) => {
       result.newKeys
     );
   }
+  deactivated += await revokeStaleImportedAuthorizations(batchRef.id);
 
   await finalizeImportBatch(batchRef, {
     rowCount: parsed.length,
@@ -543,7 +579,7 @@ const syncAuthorizationsFromBridge = async (payload = {}) => {
   });
 
   return {
-    message: `${total} autorización(es) sincronizadas (${result.created} nuevas, ${result.updated} actualizadas${deactivated ? `, ${deactivated} revocadas por corrección` : ''})`,
+    message: `${total} autorización(es) sincronizadas (${result.created} nuevas, ${result.updated} actualizadas${deactivated ? `, ${deactivated} dadas de baja` : ''})`,
     importId: batchRef.id,
     legacyImportId: legacyImport.id,
     citacionDates,
