@@ -85,6 +85,8 @@ const findVisitaByPassCode = async (rawCode, { visitasDocs = null } = {}) => {
 /**
  * Busca visita elegible para ingreso o egreso, por DNI o por código de pase (QR).
  * Un valor con prefijo MSSV1. (en passCode o en dniNormalized) nunca se trata como DNI.
+ * Sin puerta concreta no hay visita: el pase está limitado a sus puertas y no se
+ * puede validar (ni marcar como usado) contra "ninguna puerta".
  * @param {{ dniNormalized?: string, passCode?: string|null, doorId?: string|null, movementType?: string, now?: Date, visitasDocs?: object[] }} args
  *   Si pasás visitasDocs, no consulta Firestore (tests).
  */
@@ -96,6 +98,7 @@ const findEligibleVisita = async ({
   now = new Date(),
   visitasDocs = null
 } = {}) => {
+  if (!String(doorId || '').trim()) return { visita: null, reason: 'puerta_desconocida' };
   const byCode = looksLikePassCode(passCode) || looksLikePassCode(dniNormalized);
   let matches;
   let docs;
@@ -175,17 +178,34 @@ const findEligibleVisita = async ({
   return { visita: null, reason: 'visita_fuera_de_ventana' };
 };
 
-const markVisitaEstado = async (visitaId, estado) => {
-  if (!visitaId) return;
-  await db.collection(VISITAS).doc(visitaId).set({
-    estado,
-    updatedAt: FieldValue.serverTimestamp()
-  }, { merge: true });
-  require('./siteCompiler').markDirty({ visitas: [visitaId] });
-};
-
 const nextEstadoForMovement = (movementType) =>
   (movementType === 'egreso' ? 'egreso_registrado' : 'ingreso_registrado');
+
+/**
+ * Registra el movimiento de la visita que se autorizó, en una transacción:
+ * solo si sigue en el estado con que se decidió y la puerta sigue en su lista.
+ * Con dos validaciones a la vez del mismo pase de un ingreso, gana una sola.
+ * @returns {Promise<boolean>} false si falta la puerta o la visita cambió desde la decisión.
+ */
+const claimVisitaMovement = async ({ visitaId, expectedEstado, doorId, movementType = 'ingreso' } = {}) => {
+  const door = String(doorId || '').trim();
+  if (!visitaId || !expectedEstado || !door) return false;
+  const ref = db.collection(VISITAS).doc(visitaId);
+  const claimed = await db.runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    if (!snap.exists) return false;
+    const data = snap.data() || {};
+    if (data.estado !== expectedEstado) return false;
+    if (!isDoorAllowedForIngreso(normalizeAllowedDoorIds(data.allowedDoorIds), door)) return false;
+    tx.set(ref, {
+      estado: nextEstadoForMovement(movementType),
+      updatedAt: FieldValue.serverTimestamp()
+    }, { merge: true });
+    return true;
+  });
+  if (claimed) require('./siteCompiler').markDirty({ visitas: [visitaId] });
+  return claimed;
+};
 
 /** Defensa en profundidad: solo visitas del usuario autenticado. */
 const filterOwnVisitas = (visitas, userId) =>
@@ -356,7 +376,7 @@ module.exports = {
   isVisitaWithinWindow,
   findEligibleVisita,
   findVisitaByPassCode,
-  markVisitaEstado,
+  claimVisitaMovement,
   nextEstadoForMovement,
   endOfArgentinaDay,
   toDate,

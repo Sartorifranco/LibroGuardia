@@ -343,8 +343,14 @@ router.post('/api/access/validar', auth, requireAnyPermission(['access.kiosk', '
       apellido = '',
       tipoMovimiento = 'ingreso',
       channel = 'molinete',
-      guardId = null
+      guardId = null,
+      doorId = null
     } = req.body;
+
+    // Solo quien opera una puerta (kiosco/molinete) la nombra; quien solo anota
+    // movimientos valida sin puerta y no puede marcar un pase de visita como usado.
+    const operatesDoor = await userHasAnyPermission(req, ['access.kiosk']);
+    const door = operatesDoor && typeof doorId === 'string' ? doorId.trim() : '';
 
     const result = await validarAcceso({
       dni,
@@ -352,7 +358,8 @@ router.post('/api/access/validar', auth, requireAnyPermission(['access.kiosk', '
       apellido,
       tipoMovimiento,
       channel,
-      guardId: guardId || req.user?.id || null
+      guardId: guardId || req.user?.id || null,
+      doorId: door || null
     });
 
     res.json(result);
