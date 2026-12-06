@@ -152,16 +152,40 @@ class Hub {
   }
 
   /**
+   * Puerta del evento, solo si es del controlador que firma (mismo dueño que usan las aperturas).
+   * Devuelve el id ya normalizado: es el que se guarda y se aplica. Sin puerta → null.
+   */
+  ownDoorId(deviceId, e, snapshot) {
+    const rawDoor = e ? e.doorId : undefined;
+    if (rawDoor === undefined || rawDoor === null || rawDoor === '') return null;
+    if (typeof rawDoor !== 'string' && !(typeof rawDoor === 'number' && Number.isFinite(rawDoor))) {
+      throw Object.assign(new Error(`evento de ${deviceId} con doorId inválido`), { code: 'EVENT_INVALID' });
+    }
+    const doorId = String(rawDoor);
+    const owner = this.controllers.ownerOf(doorId, snapshot);
+    if (!owner || owner.deviceId !== deviceId) {
+      throw Object.assign(new Error(`la puerta ${doorId} no es de ${deviceId}`), { code: 'DOOR_NOT_OWNED' });
+    }
+    return doorId;
+  }
+
+  /**
    * Ingesta de un push de controlador (ya autenticado). Idempotente.
    * @returns {{ackSeq:number|null, inserted:number, duplicates:number}}
    */
   ingestFromController(deviceId, data = {}) {
     const raw = Array.isArray(data.events) ? data.events : [];
+    // Todo el lote se valida contra la misma foto de config antes de escribir nada.
+    const snapshot = this.edge.snapshot;
     const events = raw.map((e) => {
       if (e && e.deviceId && String(e.deviceId) !== deviceId) {
         throw Object.assign(new Error(`evento de ${e.deviceId} enviado por ${deviceId}`), { code: 'DEVICE_MISMATCH' });
       }
-      return { ...e, deviceId };
+      const doorId = this.ownDoorId(deviceId, e, snapshot);
+      if (e && e.payload && typeof e.payload === 'object' && e.payload.alarmId != null) {
+        throw Object.assign(new Error(`evento de ${deviceId} con alarmId propio`), { code: 'EVENT_INVALID' });
+      }
+      return { ...e, deviceId, doorId };
     });
     // Qué ids ya estaban (para alimentar el estado vivo solo con los nuevos).
     const known = new Set();

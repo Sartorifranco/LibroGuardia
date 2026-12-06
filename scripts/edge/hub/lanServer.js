@@ -104,7 +104,9 @@ function createLanServer({ hub, verifier, staticDir = null, log = console }) {
         try {
           return sendJson(res, 200, hub.ingestFromController(v.deviceId, data));
         } catch (err) {
-          if (err.code === 'EVENT_INVALID' || err.code === 'DEVICE_MISMATCH') return sendJson(res, 400, { code: err.code, message: err.message });
+          if (err.code === 'EVENT_INVALID' || err.code === 'DEVICE_MISMATCH' || err.code === 'DOOR_NOT_OWNED') {
+            return sendJson(res, 400, { code: err.code, message: err.message });
+          }
           throw err;
         }
       }
