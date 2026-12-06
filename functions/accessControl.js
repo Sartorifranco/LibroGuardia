@@ -649,7 +649,43 @@ const evaluatePersonalAccess = async ({
   };
 };
 
-const triggerAccessIfAuthorized = async ({
+const optionalString = (value) => (typeof value === 'string' && value ? value : undefined);
+
+// Lo único que puede viajar al cliente: la config de acceso (bridgeSecret, bridgeUrl, host)
+// y lo que devuelven los drivers (host/port, respuesta del puente) quedan en el servidor.
+const toPublicRelay = (relay) => {
+  if (!relay || typeof relay !== 'object') return { triggered: false };
+  const out = { triggered: relay.triggered === true };
+  if (typeof relay.skipped === 'boolean') out.skipped = relay.skipped;
+  if (typeof relay.confirmed === 'boolean') out.confirmed = relay.confirmed;
+  ['message', 'error', 'via', 'command', 'mode'].forEach((key) => {
+    const value = optionalString(relay[key]);
+    if (value !== undefined) out[key] = value;
+  });
+  if (Number.isFinite(relay.seconds)) out.seconds = relay.seconds;
+  return out;
+};
+
+const toPublicAccessResult = (access = {}) => ({
+  authorized: access.authorized === true,
+  reason: String(access.reason || ''),
+  authorizationType: access.authorizationType || null,
+  authorizationLabel: optionalString(access.authorizationLabel) || null,
+  message: optionalString(access.message) || null,
+  displayName: optionalString(access.displayName) || null,
+  relay: toPublicRelay(access.relay),
+  door: access.door
+    ? { id: access.door.id || null, name: access.door.name || null, airlockRole: access.door.airlockRole || null }
+    : null,
+  airlock: access.airlock
+    ? { groupId: access.airlock.groupId || null, groupName: access.airlock.groupName || null, state: access.airlock.state ?? null }
+    : null
+});
+
+const triggerAccessIfAuthorized = async (params) =>
+  toPublicAccessResult(await evaluateAndTriggerAccess(params));
+
+const evaluateAndTriggerAccess = async ({
   movementType,
   idNumber,
   name,
