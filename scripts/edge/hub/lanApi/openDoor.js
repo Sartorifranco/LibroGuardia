@@ -91,7 +91,7 @@ async function openGuardDoor(hub, op, body) {
       ...(forceAirlock ? { forceReason } : {}),
       mode: 'manual'
     });
-    result = data && typeof data === 'object' ? data : { ok: true };
+    result = data && typeof data === 'object' ? data : { ok: false, status: 502, code: 'CONTROLLER_BAD_REPLY' };
   } catch (err) {
     result = {
       ok: false,

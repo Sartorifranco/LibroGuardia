@@ -17,7 +17,7 @@ describe('hub: sync de configuración', { skip: k.SKIP }, () => {
     ctlKeys = k.generateKeyPair();
     otherKeys = k.generateKeyPair();
     cloud = await k.startFakeCloud({ hubPublicKey: hubKeys.publicKeyPem, deviceId: 'hub-1' });
-    ctl = await k.startFakeController({ deviceId: 'ctl-a', hubDeviceId: 'hub-1', hubPublicKey: hubKeys.publicKey });
+    ctl = await k.startFakeController({ deviceId: 'ctl-a', hubDeviceId: 'hub-1', hubPublicKey: hubKeys.publicKey, privateKey: ctlKeys.privateKeyPem });
     const dir = k.tmpDir('lg-hub-');
     dirs.push(dir);
     built = await k.buildHub({

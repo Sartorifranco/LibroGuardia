@@ -3,7 +3,8 @@
 /**
  * Servidor HTTP LAN del hub (hito 1).
  *
- * Para controladores (requests firmadas Ed25519, solo equipos de la allowlist):
+ * Para controladores (requests firmadas Ed25519, solo equipos de la allowlist; las respuestas van
+ * firmadas con la clave del hub, lanSign.signReply):
  *   POST /edge/events           { deviceId, events:[{id, seq, ...}], configVersionApplied? } → { ackSeq }
  *   GET  /edge/config/head      → head firmado por la nube (el último aplicado)
  *   GET  /edge/config/chunks?names=a,b → { chunks:{ name:{v, hash, body} } }
@@ -17,6 +18,7 @@ const fs = require('fs');
 const http = require('http');
 const path = require('path');
 const { createLanApi } = require('./lanApi');
+const lanSign = require('../lib/lanSign');
 
 const MAX_BODY = 8 * 1024 * 1024;
 
@@ -86,6 +88,23 @@ function serveStatic(staticDir, urlPath, res) {
  */
 function createLanServer({ hub, verifier, staticDir = null, log = console }) {
   const lanApi = createLanApi(hub);
+  const replyTo = new WeakMap(); // res → {method, path, ts} de los pedidos de controladores
+
+  /** Respuesta a un controlador, firmada con la clave del hub (lanSign.signReply). */
+  function sendSigned(res, status, obj) {
+    const r = replyTo.get(res);
+    if (!r || !hub.privateKey) return sendJson(res, status, obj);
+    const body = JSON.stringify(obj);
+    res.writeHead(status, {
+      'content-type': 'application/json; charset=utf-8',
+      'cache-control': 'no-store',
+      'content-length': Buffer.byteLength(body),
+      ...lanSign.signReply({ privateKey: hub.privateKey, deviceId: hub.deviceId, method: r.method, path: r.path, body, ts: r.ts })
+    });
+    res.end(body);
+    return undefined;
+  }
+
   async function handle(req, res) {
     const url = req.url || '/';
     const pathname = url.split('?')[0];
@@ -93,32 +112,35 @@ function createLanServer({ hub, verifier, staticDir = null, log = console }) {
 
     if (pathname.startsWith('/edge/')) {
       if (method === 'GET' && pathname === '/edge/status') return sendJson(res, 200, hub.status());
+      const reply = { method, path: url, ts: typeof hub.now === 'function' ? hub.now() : Date.now() };
+      replyTo.set(res, reply);
       const body = method === 'GET' || method === 'HEAD' ? Buffer.alloc(0) : await readBody(req);
       const v = verifier.verify({ method, url, headers: req.headers, body });
-      if (!v.ok) return sendJson(res, v.code === 'DEVICE_NOT_ENROLLED' ? 403 : 401, { code: v.code });
+      if (!v.ok) return sendSigned(res, v.code === 'DEVICE_NOT_ENROLLED' ? 403 : 401, { code: v.code });
+      reply.ts = lanSign.signedTs(req.headers);
 
       if (method === 'POST' && pathname === '/edge/events') {
         let data;
-        try { data = JSON.parse(body.toString('utf8') || '{}'); } catch (_) { return sendJson(res, 400, { code: 'BAD_JSON' }); }
-        if (data.deviceId && String(data.deviceId) !== v.deviceId) return sendJson(res, 403, { code: 'DEVICE_MISMATCH' });
+        try { data = JSON.parse(body.toString('utf8') || '{}'); } catch (_) { return sendSigned(res, 400, { code: 'BAD_JSON' }); }
+        if (data.deviceId && String(data.deviceId) !== v.deviceId) return sendSigned(res, 403, { code: 'DEVICE_MISMATCH' });
         try {
-          return sendJson(res, 200, hub.ingestFromController(v.deviceId, data));
+          return sendSigned(res, 200, hub.ingestFromController(v.deviceId, data));
         } catch (err) {
-          if (err.code === 'EVENT_INVALID' || err.code === 'DEVICE_MISMATCH') return sendJson(res, 400, { code: err.code, message: err.message });
+          if (err.code === 'EVENT_INVALID' || err.code === 'DEVICE_MISMATCH') return sendSigned(res, 400, { code: err.code, message: err.message });
           throw err;
         }
       }
       if (method === 'GET' && pathname === '/edge/config/head') {
         hub.controllers.markSeen(v.deviceId);
         const head = hub.configSync.servedHead();
-        return head ? sendJson(res, 200, head) : sendJson(res, 404, { code: 'NO_CONFIG' });
+        return head ? sendSigned(res, 200, head) : sendSigned(res, 404, { code: 'NO_CONFIG' });
       }
       if (method === 'GET' && pathname === '/edge/config/chunks') {
         const q = new URL(url, 'http://hub').searchParams.get('names') || '';
         const names = q.split(',').map((s) => s.trim()).filter(Boolean);
-        return sendJson(res, 200, { chunks: hub.configSync.chunksForController(names) });
+        return sendSigned(res, 200, { chunks: hub.configSync.chunksForController(names) });
       }
-      return sendJson(res, 404, { code: 'NOT_FOUND' });
+      return sendSigned(res, 404, { code: 'NOT_FOUND' });
     }
 
     if (pathname === '/api' || pathname.startsWith('/api/')) return lanApi.handle(req, res);
@@ -128,9 +150,9 @@ function createLanServer({ hub, verifier, staticDir = null, log = console }) {
 
   const server = http.createServer((req, res) => {
     handle(req, res).catch((err) => {
-      if (err.status) return sendJson(res, err.status, { code: err.code });
+      if (err.status) return sendSigned(res, err.status, { code: err.code });
       log.error(`[hub] LAN ${req.method} ${req.url}: ${err.stack || err.message}`);
-      if (!res.headersSent) sendJson(res, 500, { code: 'INTERNAL' });
+      if (!res.headersSent) sendSigned(res, 500, { code: 'INTERNAL' });
       return undefined;
     });
   });

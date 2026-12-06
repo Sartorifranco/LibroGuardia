@@ -11,7 +11,8 @@
  *   POST /edge/approvals/:id             {approve, requestedBy, permissions?, force?, reason?}
  *   POST /edge/sim/input                 {doorId, input:'dps'|'bond'|'rex'|'emergency', value}  (solo simulation.enabled)
  *
- * Toda respuesta lleva `x-mss-time` (hora del controlador, ms). Errores: {ok:false, code, message}.
+ * Toda respuesta lleva `x-mss-time` (hora del controlador, ms) y va firmada por el controlador
+ * (lanSign.signReply, ts = el del pedido del hub). Errores: {ok:false, code, message}.
  */
 
 const http = require('http');
@@ -39,37 +40,50 @@ function readBody(req) {
 }
 
 /**
- * @param {{controller:object, config:object, logger?:object, now?:()=>number}} opts
+ * Toda respuesta va firmada con la clave del equipo (lanSign.signReply): el hub no da por buena
+ * una apertura sin esa firma.
+ * @param {{controller:object, config:object, logger?:object, now?:()=>number, privateKey?:any}} opts
  * @returns {http.Server}
  */
-function createLanServer({ controller, config, logger = nullLogger, now = () => Date.now() }) {
+function createLanServer({ controller, config, logger = nullLogger, now = () => Date.now(), privateKey = controller.privateKeyPem || null }) {
   const nonces = lanSign.createNonceStore();
   const hubKeys = {};
   if (config.hub.publicKey) hubKeys[config.hub.deviceId] = config.hub.publicKey;
+  if (!privateKey) logger.warn('API LAN sin clave del equipo: las respuestas van sin firma y el hub las rechaza');
+  const replyTo = new WeakMap(); // res → {method, path, ts}
 
   const send = (res, status, body) => {
     const raw = JSON.stringify(body);
-    res.writeHead(status, {
+    const headers = {
       'content-type': 'application/json; charset=utf-8',
       'content-length': Buffer.byteLength(raw),
       [lanSign.TIME_HEADER]: String(now()),
       'cache-control': 'no-store'
-    });
+    };
+    const r = replyTo.get(res);
+    if (privateKey && r) {
+      Object.assign(headers, lanSign.signReply({ privateKey, deviceId: config.deviceId, method: r.method, path: r.path, body: raw, ts: r.ts }));
+    }
+    res.writeHead(status, headers);
     res.end(raw);
   };
 
   const handle = async (req, res) => {
     const url = new URL(req.url, 'http://edge.local');
+    const reply = { method: req.method, path: req.url, ts: now() };
+    replyTo.set(res, reply);
     const raw = await readBody(req);
-    if (!config.lan.allowUnsigned) {
-      const v = lanSign.verifyRequest({
+    const v = config.hub.publicKey || !config.lan.allowUnsigned
+      ? lanSign.verifyRequest({
         method: req.method, path: req.url, headers: req.headers, body: raw,
         resolveKey: (keyId) => hubKeys[keyId] || null, nonceStore: nonces, now: now()
-      });
-      if (!v.ok) {
-        logger.warn('Request LAN rechazada', { code: v.code, path: url.pathname, from: req.socket.remoteAddress });
-        return send(res, v.code === 'DEVICE_NOT_ENROLLED' ? 403 : 401, { ok: false, code: v.code, message: v.message });
-      }
+      })
+      : { ok: false, code: 'LAN_SIG_MISSING' };
+    if (v.ok) {
+      reply.ts = lanSign.signedTs(req.headers);
+    } else if (!config.lan.allowUnsigned) {
+      logger.warn('Request LAN rechazada', { code: v.code, path: url.pathname, from: req.socket.remoteAddress });
+      return send(res, v.code === 'DEVICE_NOT_ENROLLED' ? 403 : 401, { ok: false, code: v.code, message: v.message });
     }
     let body = {};
     if (raw.length) {

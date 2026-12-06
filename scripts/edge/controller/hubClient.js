@@ -72,12 +72,21 @@ class EdgeClock {
 
 class HubClient {
   /**
-   * @param {{url:string, deviceId:string, privateKey:any, clock?:EdgeClock, timeoutMs?:number, fetchFn?:Function, systemNow?:()=>number}} opts
+   * Con `hubPublicKey` toda respuesta tiene que venir firmada por el hub (lanSign.verifyReply); sin
+   * esa clave (solo lan.allowUnsigned, pruebas) se aceptan sin firma.
+   * @param {{url:string, deviceId:string, privateKey:any, hubDeviceId?:string, hubPublicKey?:any, clock?:EdgeClock,
+   *          timeoutMs?:number, fetchFn?:Function, systemNow?:()=>number}} opts
    */
-  constructor({ url, deviceId, privateKey, clock = null, timeoutMs = 8000, fetchFn = globalThis.fetch, systemNow = () => Date.now() }) {
+  constructor({
+    url, deviceId, privateKey, hubDeviceId = null, hubPublicKey = null, clock = null, timeoutMs = 8000,
+    fetchFn = globalThis.fetch, systemNow = () => Date.now()
+  }) {
     this.url = url ? String(url).replace(/\/+$/, '') : null;
     this.deviceId = deviceId;
     this.privateKey = privateKey;
+    this.hubDeviceId = hubDeviceId;
+    this.hubPublicKey = hubPublicKey;
+    this.replyNonces = lanSign.createNonceStore();
     this.clock = clock;
     this.timeoutMs = timeoutMs;
     this.fetchFn = fetchFn;
@@ -96,6 +105,16 @@ class HubClient {
     } catch (err) {
       this.lastError = err.message;
       throw new HubError(`Hub inalcanzable: ${err.message}`, { code: 'HUB_UNREACHABLE' });
+    }
+    if (this.hubPublicKey) {
+      const v = lanSign.verifyReply({
+        method, path: pathAndQuery, headers: res.headers, body: res.text, deviceId: this.hubDeviceId, publicKey: this.hubPublicKey,
+        sentTs: Math.round(res.sentAtMs), nonceStore: this.replyNonces, now: this.systemNow()
+      });
+      if (!v.ok) {
+        this.lastError = `Respuesta del hub sin firma válida (${v.code})`;
+        throw new HubError(this.lastError, { status: 502, code: v.code });
+      }
     }
     if (this.clock && res.serverTimeMs !== null) this.clock.sample(res.serverTimeMs, res.sentAtMs, res.rttMs);
     if (!res.ok) {
