@@ -27,8 +27,7 @@ const { applyDoorRestrictionForIngreso } = require('./lib/doorAccess');
 const {
   findEligibleVisita,
   findVisitaByPassCode,
-  markVisitaEstado,
-  nextEstadoForMovement
+  claimVisitaMovement
 } = require('./lib/visitasAccess');
 const { looksLikePassCode } = require('./lib/visitPassCode');
 
@@ -281,6 +280,7 @@ const decidirAcceso = async ({
         dniNormalized: dniNormalized || resolved.dniNormalized || visitaDni(visitaMatch.visita),
         allowedDoorIds: visitaMatch.allowedDoorIds,
         visitaId: visitaMatch.visita.id,
+        visitaEstado: visitaMatch.visita.estado || null,
         photoDataUrl: visitaMatch.visita.photoDataUrl || null
       };
     }
@@ -448,6 +448,7 @@ const decidirAcceso = async ({
         dniNormalized: dniNormalized || resolved.dniNormalized || visitaDni(visitaMatch.visita),
         allowedDoorIds,
         visitaId,
+        visitaEstado: visitaMatch.visita.estado || null,
         photoDataUrl: visitaMatch.visita.photoDataUrl || null
       };
     }
@@ -533,6 +534,34 @@ const validarAcceso = async ({
     };
   }
 
+  if (decision.authorized && decision.visitaId) {
+    let claimed = false;
+    let claimFailedReason = 'pase_utilizado';
+    try {
+      claimed = await claimVisitaMovement({
+        visitaId: decision.visitaId,
+        expectedEstado: decision.visitaEstado,
+        doorId,
+        movementType: tipoMovimiento
+      });
+    } catch (err) {
+      claimFailedReason = 'error_interno';
+      console.error('[accessControl] No se pudo actualizar estado de visita', err.message);
+    }
+    if (!claimed) {
+      // El egreso nunca deja a nadie adentro; el ingreso sin pase registrado no pasa.
+      decision = tipoMovimiento === 'egreso'
+        ? { ...decision, authorizationType: null, visitaId: null }
+        : {
+          ...decision,
+          authorized: false,
+          denialReason: claimFailedReason,
+          authorizationType: null,
+          visitaId: null
+        };
+    }
+  }
+
   const entryId = await writeAccessEntry({
     personId: decision.personId,
     authorizationId: decision.authorization?.id || decision.visitaId || null,
@@ -547,14 +576,6 @@ const validarAcceso = async ({
     registeredBy: guardId,
     doorId
   });
-
-  if (decision.authorized && decision.visitaId) {
-    try {
-      await markVisitaEstado(decision.visitaId, nextEstadoForMovement(tipoMovimiento));
-    } catch (err) {
-      console.error('[accessControl] No se pudo actualizar estado de visita', err.message);
-    }
-  }
 
   return {
     authorized: decision.authorized,
