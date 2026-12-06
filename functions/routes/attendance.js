@@ -232,7 +232,8 @@ router.post('/api/guard/attendance/register-entry', auth, requirePermission('ent
         entrySource: 'attendance_alert',
         entryId: ref.id,
         username: req.user.id,
-        allowManualOverride: true
+        allowManualOverride: true,
+        doorId: req.body?.doorId || null
       });
       await ref.update({
         accessAuthorized: accessResult.authorized,
