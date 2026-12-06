@@ -6,6 +6,7 @@ const {
   loadCitacionesToday,
   normalizeLegajo
 } = require('../attendanceAlerts');
+const { matchCitacionToEmployee, buildNominaEmployeeIndex } = require('./personMatch');
 const { isCitacionRequiredArea, isSistemasArea } = require('./centroCostoGroups');
 const { resolveShiftSchedule } = require('./shiftParser');
 const { hydrateAuthorizationForRead } = require('./transportCsvParser');
@@ -35,6 +36,49 @@ const getCitacionesTodayCached = async (dateString) => {
   citacionesTodayCache = { date: dateString, data, at: now };
   profileMark('nomina.loadCitacionesToday');
   return data;
+};
+
+const citacionMatchesEmployeeKeys = (item, employee) => {
+  const dni = employee.idNumberNormalized || normalizeIdNumber(employee.idNumber);
+  const legajo = normalizeLegajo(employee.legajoNormalized || employee.legajo);
+  const itemDni = item.idNumberNormalized || normalizeIdNumber(item.idNumber);
+  const itemLegajo = normalizeLegajo(item.legajoNormalized || item.legajo);
+  if (dni && itemDni && dni === itemDni) return true;
+  if (legajo && itemLegajo && legajo === itemLegajo) return true;
+  return false;
+};
+
+/**
+ * La lista de hoy en caché puede tener citaciones ya dadas de baja o cambiadas
+ * (hasta CITACIONES_CACHE_MS, y en cada instancia por separado). Para autorizar
+ * se releen por id las citaciones de esta persona y solo cuentan las que siguen
+ * activas, son de hoy y siguen siendo de esta persona. Ante error de lectura,
+ * la citación no cuenta.
+ */
+const loadFreshCitacionesForEmployee = async (employee, cachedCitaciones, dateString) => {
+  const index = buildNominaEmployeeIndex([employee]);
+  const ids = [...new Set((cachedCitaciones || [])
+    .filter((item) => item?.id && (
+      matchCitacionToEmployee(item, index) || citacionMatchesEmployeeKeys(item, employee)
+    ))
+    .map((item) => item.id))];
+  if (!ids.length) return [];
+
+  const fresh = await Promise.all(ids.map(async (id) => {
+    try {
+      const snap = await db.collection('authorizations').doc(id).get();
+      if (!snap.exists) return null;
+      const item = hydrateAuthorizationForRead({ id: snap.id || id, ...snap.data() });
+      if (item.active !== true || item.type !== 'citacion') return null;
+      if ((item.appointmentDate || item.startDate) !== dateString) return null;
+      return item;
+    } catch (error) {
+      console.warn('[accessNominaMessages] No se pudo releer la citación', { id, error: error.message });
+      return null;
+    }
+  }));
+  profileMark('nomina.citacionesPersona.fresh');
+  return fresh.filter(Boolean);
 };
 
 const DAY_LABELS = {
@@ -225,7 +269,7 @@ const buildNominaAccessMessage = async ({
   if (!employee || employee.active === false) return null;
 
   const { dateString, dayCode, timeString } = getArgentinaDateParts(referenceDate);
-  const citacionesToday = prefetched?.citacionesToday
+  const cachedCitacionesToday = prefetched?.citacionesToday
     || await getCitacionesTodayCached(dateString);
   const shift = resolveShiftSchedule(employee);
   const name = personName || employee.name || 'Esta persona';
@@ -243,7 +287,12 @@ const buildNominaAccessMessage = async ({
     };
   }
 
-  const evaluation = evaluateExpectedToday(employee, { dayCode, citacionesToday });
+  let citacionesToday = cachedCitacionesToday;
+  let evaluation = evaluateExpectedToday(employee, { dayCode, citacionesToday });
+  if (evaluation.expected) {
+    citacionesToday = await loadFreshCitacionesForEmployee(employee, cachedCitacionesToday, dateString);
+    evaluation = evaluateExpectedToday(employee, { dayCode, citacionesToday });
+  }
   const timeWindow = resolveAccessTimeWindow(employee, citacionesToday, shift);
 
   if (evaluation.expected) {
