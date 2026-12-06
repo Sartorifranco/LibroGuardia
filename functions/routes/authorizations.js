@@ -270,7 +270,7 @@ router.post('/api/admin/authorizations/upload', auth, requirePermission('master.
     const { parsed, errors } = parseImportRows(data, defaults || {});
     if (!parsed.length) {
       return res.status(400).json({
-        message: errors[0]?.message || 'No se encontraron filas válidas. Columnas: tipo, nombre, dni, empresa, destino, fecha_inicio, fecha_fin',
+        message: errors[0]?.message || 'No se encontraron filas válidas. Columnas: nombre, dni, empresa, destino, fecha',
         errors
       });
     }

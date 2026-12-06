@@ -5,7 +5,6 @@ const { normalizeLegajo, findMasterForCitacionRow } = require('./lib/personMatch
 const { expandTransportRow } = require('./lib/transportCsvParser');
 
 const COLUMN_ALIASES = {
-  type: ['tipo', 'type', 'categoria', 'clasificacion', 'tarcon__des', 'tarcon_des'],
   name: ['nombre', 'name', 'apellido y nombre', 'apellido_y_nombre', 'nombre completo', 'nombre_completo', 'empleado', 'persona', 'conductor', 'chofer', 'personal', 'per__des', 'per_des'],
   lastName: ['apellido', 'apellidos', 'lastname', 'last_name'],
   firstName: ['nombres', 'nombre_pila', 'firstname', 'first_name'],
@@ -14,7 +13,6 @@ const COLUMN_ALIASES = {
   company: ['empresa', 'company', 'contratista', 'transporte', 'transportista', 'firma', 'proveedor', 'tarcon__des', 'tarcon_des'],
   destination: ['destino', 'destination', 'area', 'sector', 'lugar', 'planta', 'puesto', 'ubicacion', 'servicio', 'sector__des', 'sector_des'],
   startDate: ['fecha_inicio', 'fecha inicio', 'fecha', 'fecha_citacion', 'fecha citacion', 'dia', 'date', 'appointmentdate', 'fecha_cita', 'diacitacioningreso', 'diacitacion_ingreso'],
-  endDate: ['fecha_fin', 'fecha fin', 'fecha_hasta', 'hasta', 'vencimiento', 'diacitacionsalida', 'diacitacion_salida'],
   notes: ['observaciones', 'notes', 'nota', 'comentario', 'horacitacioningreso', 'horacitacion_ingreso']
 };
 
@@ -184,10 +182,10 @@ const normalizeImportRow = (rawRow, defaults = {}) => {
   const row = normalizeRowKeys(expandedRow);
   const get = (field) => pickValue(row, COLUMN_ALIASES[field].map(normalizeHeader));
 
-  const typeRaw = String(get('type') || defaults.type || 'citacion').toLowerCase();
-  const type = typeRaw.includes('perman') ? 'permanent'
-    : typeRaw.includes('visit') ? 'visit'
-    : 'citacion';
+  // La planilla (puente de carpeta o subida) solo cita por un día. Ninguna columna
+  // ni `defaults` del pedido puede cambiar el tipo ni extender la vigencia:
+  // permanentes y visitas se cargan a mano, con permiso de admin.
+  const type = 'citacion';
 
   const legajo = get('legajo') || fuzzyPickByKey(row, ['legajo']);
   const name = buildPersonName(row, get);
@@ -200,7 +198,7 @@ const normalizeImportRow = (rawRow, defaults = {}) => {
     || defaults.startDate
     || inferDateFromSourceFile(defaults.sourceFile)
     || todayDateString();
-  const endDate = excelDateToIso(get('endDate')) || (type === 'citacion' ? startDate : defaults.endDate);
+  const endDate = startDate;
 
   // Defensa: si el "DNI" es la fecha de citación sin guiones (20260716), descartarlo.
   if (idNumber && normalizeIdNumber(idNumber) === normalizeIdNumber(startDate)) {
