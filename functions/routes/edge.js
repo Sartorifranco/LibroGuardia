@@ -34,7 +34,7 @@ const {
 } = require('../middleware/auth');
 const { logAdminAction } = require('../lib/auditLog');
 const { notifySafe } = require('../lib/notifications');
-const { cachedGuardHandler } = require('../lib/guardResponseCache');
+const { buildCacheKey, getOrCompute } = require('../lib/guardResponseCache');
 const {
   getClientIp,
   checkPairingRateLimit,
@@ -50,6 +50,22 @@ const router = express.Router();
 
 const FORCE_AIRLOCK_PERMISSION = 'puertas.estanco.forzar';
 const MIN_FORCE_REASON_LENGTH = 5;
+const LIVE_BOOK_PERMISSIONS = ['entries.view', 'reports.export'];
+
+/** Resumen en vivo sin los pasos ni los nombres de quién está adentro (eso es libro). */
+const withoutBookData = (value) => {
+  const summary = value && value.summary;
+  if (!summary || typeof summary !== 'object' || Array.isArray(summary)) return value;
+  const { movements, presence, ...rest } = summary;
+  const out = { ...rest };
+  if (presence && typeof presence === 'object' && !Array.isArray(presence)) {
+    out.presence = Object.fromEntries(Object.entries(presence).map(([areaId, area]) => [
+      areaId,
+      { count: Number(area && area.count) || 0 }
+    ]));
+  }
+  return { ...value, summary: out };
+};
 
 const actorOf = (req) => ({
   id: req.user?.id || null,
@@ -411,14 +427,20 @@ router.get('/api/sites/:siteId/live', auth, requireAnyPermission([
   'access.manual_open',
   'monitoring.doors.panel',
   'guard.doors.panel'
-]), cachedGuardHandler(
-  '/api/sites/live',
-  async (req) => edge.readLiveSummary(devices.sanitizeSiteId(req.params.siteId)),
-  {
-    scope: (req) => String(req.params.siteId || ''),
-    onError: (res, err) => sendRouteError(res, err, 'Error al leer el resumen en vivo')
+]), async (req, res) => {
+  try {
+    const siteId = String(req.params.siteId || '');
+    const value = await getOrCompute(
+      buildCacheKey('/api/sites/live', req.query, siteId),
+      () => edge.readLiveSummary(devices.sanitizeSiteId(req.params.siteId))
+    );
+    const canReadBook = await userHasAnyPermission(req, LIVE_BOOK_PERMISSIONS);
+    res.set('Cache-Control', 'private, no-store');
+    res.json(canReadBook ? value : withoutBookData(value));
+  } catch (err) {
+    sendRouteError(res, err, 'Error al leer el resumen en vivo');
   }
-));
+});
 
 // ───────────────────────────── Alarmas (misma forma que el hub LAN) ─────────────────────────────
 
