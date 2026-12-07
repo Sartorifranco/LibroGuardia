@@ -52,11 +52,21 @@ function runRequest(mode, run) {
   }));
 }
 
-/** Encola un ítem pendiente. Retorna el id asignado. */
-export async function enqueue({ type, payload, createdAt } = {}) {
+const normalizeOwner = (ownerId) => (ownerId == null ? '' : String(ownerId).trim());
+
+/**
+ * Encola un ítem pendiente a nombre del usuario que lo cargó. Retorna el id asignado.
+ * Solo ese usuario lo puede enviar después: la cola es del navegador, no de la sesión.
+ */
+export async function enqueue({ type, payload, createdAt, ownerId } = {}) {
+  const owner = normalizeOwner(ownerId);
+  if (!owner) {
+    throw new Error('No hay sesión activa para guardar el registro');
+  }
   return runRequest('readwrite', (store) => store.add({
     type: type || 'entry',
     payload: payload || {},
+    ownerId: owner,
     createdAt: createdAt || Date.now(),
     status: 'pending'
   }));
@@ -67,16 +77,27 @@ async function listAll() {
   return items || [];
 }
 
-/** Lista ítems que todavía se pueden enviar (no rechazados). */
+/** Lista todos los ítems no rechazados, de cualquier usuario. No usar para enviar. */
 export async function listPending() {
   const items = await listAll();
   return items.filter((item) => item.status !== 'rejected');
 }
 
-/** Lista ítems que el servidor rechazó y hay que mostrar al guardia. */
+/** Lista los ítems de ese usuario que todavía se pueden enviar con su sesión. */
+export async function listPendingFor(ownerId) {
+  const owner = normalizeOwner(ownerId);
+  if (!owner) return [];
+  const items = await listPending();
+  return items.filter((item) => item.ownerId === owner);
+}
+
+/**
+ * Lista ítems que hay que mostrar al guardia porque no se van a enviar solos:
+ * los que el servidor rechazó y los viejos que no tienen usuario asociado.
+ */
 export async function listRejected() {
   const items = await listAll();
-  return items.filter((item) => item.status === 'rejected');
+  return items.filter((item) => item.status === 'rejected' || !item.ownerId);
 }
 
 /** Elimina un ítem por id. */
@@ -86,7 +107,8 @@ export async function remove(id) {
 }
 
 /**
- * Actualiza un ítem. El mutador recibe el registro actual y devuelve el nuevo.
+ * Actualiza un ítem. El mutador recibe el registro actual y devuelve el nuevo,
+ * o null para dejarlo como está (en ese caso se resuelve null).
  */
 export function updateItem(id, mutator) {
   return openDb().then((db) => new Promise((resolve, reject) => {
@@ -97,7 +119,8 @@ export function updateItem(id, mutator) {
     getReq.onsuccess = () => {
       const item = getReq.result;
       if (!item) return;
-      next = mutator(item);
+      next = mutator(item) || null;
+      if (!next) return;
       const putReq = store.put(next);
       putReq.onerror = () => reject(putReq.error || new Error('Error al actualizar la cola'));
     };
@@ -128,19 +151,26 @@ export function markRejected(id, reason) {
   }));
 }
 
-/** Vuelve a dejar un ítem rechazado listo para enviar. */
-export function markPending(id) {
-  return updateItem(id, (item) => ({
-    ...item,
-    status: 'pending',
-    rejectReason: '',
-    rejectedAt: null
-  }));
+/**
+ * Vuelve a dejar un ítem rechazado listo para enviar, solo si lo cargó ese usuario.
+ * Resuelve null si el ítem no existe o es de otro usuario.
+ */
+export function markPending(id, ownerId) {
+  const owner = normalizeOwner(ownerId);
+  if (!owner) return Promise.resolve(null);
+  return updateItem(id, (item) => (item.ownerId === owner
+    ? {
+      ...item,
+      status: 'pending',
+      rejectReason: '',
+      rejectedAt: null
+    }
+    : null));
 }
 
-/** Cantidad de ítems que todavía se pueden enviar (los rechazados no cuentan). */
-export async function count() {
-  const items = await listPending();
+/** Cantidad de ítems de ese usuario que todavía se pueden enviar (los rechazados no cuentan). */
+export async function count(ownerId) {
+  const items = await listPendingFor(ownerId);
   return items.length;
 }
 

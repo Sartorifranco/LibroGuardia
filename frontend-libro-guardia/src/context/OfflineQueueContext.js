@@ -24,28 +24,33 @@ export function OfflineQueueProvider({ children }) {
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
   const flushingRef = useRef(false);
+  const userId = currentUser?.id ? String(currentUser.id) : '';
 
   const refreshCount = useCallback(async () => {
     try {
       const [n, rejected] = await Promise.all([
-        offlineQueue.count(),
+        offlineQueue.count(userId),
         offlineQueue.listRejected()
       ]);
       setPendingCount(n);
-      setRejectedItems(rejected);
+      setRejectedItems(rejected.map((item) => ({
+        ...item,
+        ownedByCurrentUser: Boolean(userId) && item.ownerId === userId
+      })));
     } catch (err) {
       console.error('Error al contar cola offline:', err);
     }
-  }, []);
+  }, [userId]);
 
   const enqueueEntry = useCallback(async (type, data) => {
     await offlineQueue.enqueue({
       type: 'entry',
       payload: { type, ...data },
+      ownerId: userId,
       createdAt: Date.now()
     });
     await refreshCount();
-  }, [refreshCount]);
+  }, [refreshCount, userId]);
 
   const probeConnectivity = useCallback(async () => {
     const result = await checkBackendConnectivity({
@@ -57,22 +62,23 @@ export function OfflineQueueProvider({ children }) {
   }, [authToken]);
 
   const flushQueue = useCallback(async () => {
-    if (!authToken || !currentUser || flushingRef.current) return;
+    if (!authToken || !userId || flushingRef.current) return;
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
       setIsOnline(false);
       return;
     }
 
-    const reallyOnline = await probeConnectivity();
-    if (!reallyOnline) return;
-
     flushingRef.current = true;
     try {
-      const pending = await offlineQueue.listPending();
+      // Solo lo que cargó este usuario: se manda con su sesión y a su nombre.
+      const pending = await offlineQueue.listPendingFor(userId);
       if (!pending.length) {
         await refreshCount();
         return;
       }
+
+      const reallyOnline = await probeConnectivity();
+      if (!reallyOnline) return;
 
       let sent = 0;
       for (const item of pending) {
@@ -81,7 +87,7 @@ export function OfflineQueueProvider({ children }) {
             await apiFetch('/entries', {
               method: 'POST',
               token: authToken,
-              body: item.payload
+              body: { ...item.payload, offlineQueuedBy: item.ownerId }
             });
           }
           await offlineQueue.remove(item.id);
@@ -123,13 +129,17 @@ export function OfflineQueueProvider({ children }) {
     } finally {
       flushingRef.current = false;
     }
-  }, [authToken, currentUser, probeConnectivity, refreshCount, showError, showSuccess]);
+  }, [authToken, userId, probeConnectivity, refreshCount, showError, showSuccess]);
 
   const retryRejected = useCallback(async (id) => {
-    await offlineQueue.markPending(id);
+    const updated = await offlineQueue.markPending(id, userId);
     await refreshCount();
+    if (!updated) {
+      showError('Este registro lo cargó otro usuario. Solo esa persona lo puede reintentar desde su sesión.');
+      return;
+    }
     await flushQueue();
-  }, [flushQueue, refreshCount]);
+  }, [flushQueue, refreshCount, showError, userId]);
 
   const discardRejected = useCallback(async (id) => {
     await offlineQueue.remove(id);
@@ -138,7 +148,7 @@ export function OfflineQueueProvider({ children }) {
 
   useEffect(() => {
     refreshCount();
-  }, [refreshCount, currentUser]);
+  }, [refreshCount]);
 
   useEffect(() => {
     const onOnline = () => {
@@ -156,14 +166,13 @@ export function OfflineQueueProvider({ children }) {
     };
   }, [flushQueue, probeConnectivity]);
 
-  // Al recuperar sesión con ítems pendientes, verificar conectividad real y flush.
+  // Al recuperar sesión, mandar lo pendiente de ese usuario (flushQueue no sale a la red si no hay nada).
   useEffect(() => {
-    if (!authToken || !currentUser) return undefined;
-    if (pendingCount <= 0) return undefined;
+    if (!authToken || !userId) return undefined;
     const t = setTimeout(() => { flushQueue(); }, 400);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- solo al entrar en sesión
-  }, [authToken, currentUser]);
+  }, [authToken, userId]);
 
   const value = useMemo(() => ({
     pendingCount,
