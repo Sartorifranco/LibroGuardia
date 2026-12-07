@@ -782,7 +782,7 @@ const processKioskScan = async ({ rawData, username, doorId = null, readerId = '
   let parsed = scan.parsed || {};
   let scanFormat = parsed.format || scan.authMethod || 'unknown';
 
-  if ((scan.authMethod === 'credential' || scan.authMethod === 'biometric') && scan.person) {
+  if (scan.authMethod === 'credential' && scan.person) {
     idNumber = scan.person.dniNormalized || scan.person.idNumberNormalized || '';
     const fullName = scan.displayName || scan.person.name || scan.person.nombre || '';
     const parts = fullName.split(/\s+/).filter(Boolean);
@@ -791,9 +791,6 @@ const processKioskScan = async ({ rawData, username, doorId = null, readerId = '
   } else if (scan.authMethod === 'credential') {
     parsed = { format: 'credential' };
     scanFormat = 'credential';
-  } else if (scan.authMethod === 'biometric') {
-    parsed = { format: 'biometric' };
-    scanFormat = 'biometric';
   } else if (scan.authMethod === 'visita_qr') {
     idNumber = scan.passCode;
     parsed = { format: 'visita_qr' };
@@ -810,7 +807,7 @@ const processKioskScan = async ({ rawData, username, doorId = null, readerId = '
     || parsed.name
     || [lastName, firstName].filter(Boolean).join(' ').trim();
 
-  if (!idNumber && !fallbackName && scan.authMethod !== 'credential' && scan.authMethod !== 'biometric') {
+  if (!idNumber && !fallbackName && scan.authMethod !== 'credential') {
     profileFinish({ ok: false, reason: 'unreadable_document' });
     return {
       ok: false,
@@ -821,7 +818,7 @@ const processKioskScan = async ({ rawData, username, doorId = null, readerId = '
     };
   }
 
-  const resolvedPerson = scan.person && (scan.authMethod === 'credential' || scan.authMethod === 'biometric')
+  const resolvedPerson = scan.person && scan.authMethod === 'credential'
     ? {
       person: scan.person,
       personId: scan.person.id || null,
