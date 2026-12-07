@@ -20,7 +20,7 @@ Errores: `{message, code?}`, textos en español simple. CORS solo si el `Origin`
 | `GET /api/guard/live-alerts` | Alarmas abiertas, cada una con `kind:'alarm'`. |
 | `GET /api/guard/alarms?status=&type=&doorId=&limit=` | Misma forma `{alerts, queriedAt}`. `status` abierto por defecto; `recent` incluye reconocidas. `limit` ≤ 50. |
 | `POST /api/guard/alarms/:id/ack` | `{note}` (mínimo 3 caracteres) → `{ok}`. `close:true` la deja cerrada. |
-| `GET /api/live?token=` | SSE. Eventos `door`, `access`, `alarm`, `config`, `runtime` y `visitor` (cartel al guardia: visita/externo en puerta con `notifyGuardOnVisitor`, o ingreso a aprobar; ver `visitors.js`). `: ping` cada 20 s. |
+| `GET /api/live?token=` | SSE. Exige `entries.view` o `reports.export` (igual que `/api/entries`); si la sesión o el permiso se pierden, el hub corta el stream. Eventos `door`, `access`, `alarm`, `config`, `runtime` y `visitor` (cartel al guardia: visita/externo en puerta con `notifyGuardOnVisitor`, o ingreso a aprobar; ver `visitors.js`). `: ping` cada 20 s. |
 | Cualquier otra `/api/*` | **501** `{code:'EDGE_UNSUPPORTED', message:'Disponible solo con internet'}`. |
 
 `capabilities` es `['auth','doors','open','entries','alarms','live','scan']`. `scan` se anuncia para que la app sepa que el modo planta existe, pero **no hay** ruta de escaneo en este contrato: `/api/access/validar` y el resto siguen en 501.
