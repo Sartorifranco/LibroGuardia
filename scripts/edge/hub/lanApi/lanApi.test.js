@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const bcrypt = require('../../../../functions/node_modules/bcryptjs');
 const k = require('../_hubkit');
 
-const PERMS = ['access.manual_open', 'entries.view', 'puertas.estanco.forzar'];
+const PERMS = ['access.manual_open', 'entries.view', 'puertas.estanco.forzar', 'alarmas.ver', 'alarmas.reconocer'];
 
 function addOperator(db, { username, hash, version = 1, perms = PERMS, posts = [] }) {
   db.run(

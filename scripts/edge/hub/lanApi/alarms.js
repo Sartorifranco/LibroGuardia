@@ -6,9 +6,11 @@
  * un evento `alarm_ack` en el journal.
  */
 
-const { hasAnyPerm } = require('./operators');
+const { hasPerm } = require('./operators');
 
-const ALERT_PERMS = ['entries.view', 'entries.create', 'access.kiosk', 'access.manual_open', 'attendance.alerts.read'];
+// Mismo corte que la nube (functions/routes/edge.js): ver para listar, reconocer para acusar o cerrar.
+const VIEW_PERM = 'alarmas.ver';
+const ACK_PERM = 'alarmas.reconocer';
 
 const TITLES = {
   door_forced: 'Puerta forzada',
@@ -65,7 +67,7 @@ function listLiveAlerts(hub, op) {
 }
 
 function listAlarms(hub, op, params, max = 50) {
-  if (!hasAnyPerm(op, ALERT_PERMS)) {
+  if (!hasPerm(op, VIEW_PERM)) {
     return { status: 403, body: { message: 'No tenés permiso para ver las alarmas.' } };
   }
   const query = params && typeof params.get === 'function' ? params : new URLSearchParams();
@@ -110,7 +112,7 @@ function listAlarms(hub, op, params, max = 50) {
 }
 
 function ackAlarm(hub, op, alarmId, note, opts = {}) {
-  if (!hasAnyPerm(op, ALERT_PERMS)) {
+  if (!hasPerm(op, ACK_PERM)) {
     return { status: 403, body: { message: 'No tenés permiso para reconocer alarmas.' } };
   }
   const text = String(note || '').trim();
@@ -156,4 +158,4 @@ function ackAlarm(hub, op, alarmId, note, opts = {}) {
   return { status: 200, body: { ok: true } };
 }
 
-module.exports = { listLiveAlerts, listAlarms, ackAlarm, ALERT_PERMS, TITLES };
+module.exports = { listLiveAlerts, listAlarms, ackAlarm, VIEW_PERM, ACK_PERM, TITLES };
