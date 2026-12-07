@@ -223,7 +223,7 @@ class LanApi {
       const auth = requireOperator(this.hub, token);
       if (auth.error) return fail(auth.error.status, auth.error.body);
       if (!this.hub.bus) this.hub.bus = new EventEmitter();
-      attachSse(req, res, this.hub, headers);
+      attachSse(req, res, this.hub, headers, auth.op);
       return undefined;
     }
 

@@ -1,7 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useGuardAlarms } from '../context/GuardAlarmsContext';
 import { useAuth } from '../context/AuthContext';
-import { useRuntime } from '../context/RuntimeContext';
 import { apiFetch } from '../services/api';
 import { guideFor } from '../utils/alarmGuide';
 import { hasPermission } from '../utils/permissions';
@@ -35,8 +34,7 @@ function doorLabel(alarm) {
 function GuardAlarmsPanel({ compact = false }) {
   const { alarms, loading, error, acknowledge } = useGuardAlarms();
   const { authToken, currentUser } = useAuth();
-  const { mode } = useRuntime();
-  const canAck = hasPermission(currentUser, 'alarmas.reconocer') || mode === 'lan';
+  const canAck = hasPermission(currentUser, 'alarmas.reconocer');
   const [status, setStatus] = useState('open');
   const [type, setType] = useState('');
   const [doorId, setDoorId] = useState('');
