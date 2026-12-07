@@ -8,11 +8,11 @@
 const { EventEmitter } = require('events');
 const { clientIp, corsHeaders, sendJson, readJson } = require('./http');
 const { signOperatorToken, verifyOperatorToken } = require('./jwt');
-const { loadOperator, publicUser, checkPassword } = require('./operators');
+const { loadOperator, publicUser, checkPassword, hasAnyPerm } = require('./operators');
 const { LoginRateLimit } = require('./rateLimit');
 const { listGuardDoors } = require('./doors');
 const { openGuardDoor } = require('./openDoor');
-const { listEntries } = require('./entries');
+const { listEntries, ENTRY_PERMS } = require('./entries');
 const { listLiveAlerts, listAlarms, ackAlarm } = require('./alarms');
 const { attachSse } = require('./sse');
 const { listApprovals, resolveGuardApproval } = require('./visitors');
@@ -222,8 +222,21 @@ class LanApi {
       const token = url.searchParams.get('token') || bearer(req);
       const auth = requireOperator(this.hub, token);
       if (auth.error) return fail(auth.error.status, auth.error.body);
-      if (!this.hub.bus) this.hub.bus = new EventEmitter();
-      attachSse(req, res, this.hub, headers);
+      if (!hasAnyPerm(auth.op, ENTRY_PERMS)) {
+        return fail(403, { message: 'No tenés permiso para ver el libro.' });
+      }
+      const hub = this.hub;
+      const boundUsername = auth.op.username;
+      // El vivo manda el libro mientras dure la conexión: cada envío vuelve a validar
+      // la misma sesión contra el operador actual (permisos, contraseña, baja, vencimiento).
+      const stillAllowed = () => {
+        const again = requireOperator(hub, token);
+        return !again.error
+          && again.op.username === boundUsername
+          && hasAnyPerm(again.op, ENTRY_PERMS);
+      };
+      if (!hub.bus) hub.bus = new EventEmitter();
+      attachSse(req, res, hub, headers, stillAllowed);
       return undefined;
     }
 

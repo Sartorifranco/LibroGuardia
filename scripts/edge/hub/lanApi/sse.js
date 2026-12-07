@@ -109,7 +109,20 @@ function publishIngested(hub, res, events) {
   }
 }
 
-function attachSse(req, res, hub, extraHeaders) {
+/**
+ * `allowed()` se evalúa antes de cada envío; si deja de dar true, se corta el stream.
+ * Sin `allowed` no se manda nada.
+ */
+function attachSse(req, res, hub, extraHeaders, allowed) {
+  const isAllowed = () => {
+    if (typeof allowed !== 'function') return false;
+    try {
+      return allowed() === true;
+    } catch (err) {
+      hub.log.warn(`[hub] sse auth: ${err.message}`);
+      return false;
+    }
+  };
   res.writeHead(200, {
     'content-type': 'text/event-stream; charset=utf-8',
     'cache-control': 'no-store',
@@ -117,20 +130,28 @@ function attachSse(req, res, hub, extraHeaders) {
     'x-accel-buffering': 'no',
     ...extraHeaders
   });
-  safeWrite(res, ': ping\n\n');
-  const onIngested = (events) => publishIngested(hub, res, events);
-  const onConfig = (data) => sendEvent(res, 'config', data);
-  const onRuntime = (data) => sendEvent(res, 'runtime', data);
-  const onAlarm = (data) => sendEvent(res, 'alarm', data);
+  let closed = false;
+  const guarded = (fn) => (data) => {
+    if (closed) return;
+    if (!isAllowed()) {
+      revoke();
+      return;
+    }
+    fn(data);
+  };
+  const onIngested = guarded((events) => publishIngested(hub, res, events));
+  const onConfig = guarded((data) => sendEvent(res, 'config', data));
+  const onRuntime = guarded((data) => sendEvent(res, 'runtime', data));
+  const onAlarm = guarded((data) => sendEvent(res, 'alarm', data));
   hub.bus.on('ingested', onIngested);
   hub.bus.on('config', onConfig);
   hub.bus.on('runtime', onRuntime);
   hub.bus.on('alarm', onAlarm);
   const ping = setInterval(() => {
-    if (!safeWrite(res, ': ping\n\n')) cleanup();
+    if (!isAllowed()) revoke();
+    else if (!safeWrite(res, ': ping\n\n')) cleanup();
   }, PING_MS);
   if (ping.unref) ping.unref();
-  let closed = false;
   function cleanup() {
     if (closed) return;
     closed = true;
@@ -140,6 +161,15 @@ function attachSse(req, res, hub, extraHeaders) {
     hub.bus.off('runtime', onRuntime);
     hub.bus.off('alarm', onAlarm);
   }
+  function revoke() {
+    cleanup();
+    try { res.end(); } catch (_) { /* ya cerrado */ }
+  }
+  if (!isAllowed()) {
+    revoke();
+    return;
+  }
+  safeWrite(res, ': ping\n\n');
   req.on('close', cleanup);
   res.on('close', cleanup);
 }
