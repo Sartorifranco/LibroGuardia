@@ -8,6 +8,8 @@
 
 const { maskIdNumber } = require('./entries');
 const { visitorAlert } = require('./visitors');
+const { hasPerm } = require('./operators');
+const { VIEW_PERM } = require('./alarms');
 
 const PING_MS = 20 * 1000;
 
@@ -58,7 +60,7 @@ function alarmCleared(ev) {
   return ev.type === 'alarm_clear' || (ev.type === 'alarm' && ev.payload && ev.payload.state === 'cleared');
 }
 
-function publishIngested(hub, res, events) {
+function publishIngested(hub, res, events, canSeeAlarms = false) {
   for (const ev of events || []) {
     try {
       if (ev.type === 'door_state') {
@@ -93,7 +95,7 @@ function publishIngested(hub, res, events) {
         const alert = visitorAlert(hub, ev);
         if (alert) sendEvent(res, 'visitor', alert);
       }
-      if (isAlarm(ev)) {
+      if (canSeeAlarms && isAlarm(ev)) {
         const type = ev.type === 'alarm' ? (ev.reason || 'alarm') : (ev.payload && ev.payload.alarmType) || ev.type;
         sendEvent(res, 'alarm', {
           id: `${type}:${ev.doorId || ev.deviceId || 'sitio'}`,
@@ -109,7 +111,8 @@ function publishIngested(hub, res, events) {
   }
 }
 
-function attachSse(req, res, hub, extraHeaders) {
+function attachSse(req, res, hub, extraHeaders, op) {
+  const canSeeAlarms = hasPerm(op, VIEW_PERM);
   res.writeHead(200, {
     'content-type': 'text/event-stream; charset=utf-8',
     'cache-control': 'no-store',
@@ -118,10 +121,10 @@ function attachSse(req, res, hub, extraHeaders) {
     ...extraHeaders
   });
   safeWrite(res, ': ping\n\n');
-  const onIngested = (events) => publishIngested(hub, res, events);
+  const onIngested = (events) => publishIngested(hub, res, events, canSeeAlarms);
   const onConfig = (data) => sendEvent(res, 'config', data);
   const onRuntime = (data) => sendEvent(res, 'runtime', data);
-  const onAlarm = (data) => sendEvent(res, 'alarm', data);
+  const onAlarm = (data) => { if (canSeeAlarms) sendEvent(res, 'alarm', data); };
   hub.bus.on('ingested', onIngested);
   hub.bus.on('config', onConfig);
   hub.bus.on('runtime', onRuntime);
