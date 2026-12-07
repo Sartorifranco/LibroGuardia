@@ -60,6 +60,14 @@ router.post('/api/entries', auth, requirePermission('entries.create'), async (re
       entrySource, authorized, authorizedStatus, allowAccessOverride, exceptionalReason
     } = req.body;
 
+    // Un registro guardado sin conexión solo lo puede enviar quien lo cargó.
+    const { offlineQueuedBy } = req.body;
+    if (offlineQueuedBy !== undefined && String(offlineQueuedBy) !== String(req.user.id)) {
+      return res.status(409).json({
+        message: 'Este registro lo cargó otro usuario sin conexión. Tiene que enviarlo esa persona desde su sesión.'
+      });
+    }
+
     const validationError = validateEntryPayload(type, req.body);
     if (validationError) {
       return res.status(400).json({ message: validationError });

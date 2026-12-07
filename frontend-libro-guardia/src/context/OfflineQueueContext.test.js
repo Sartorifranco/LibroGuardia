@@ -16,7 +16,7 @@ jest.mock('../utils/connectivity', () => ({
 jest.mock('./AuthContext', () => ({
   useAuth: () => ({
     authToken: 'token-test',
-    currentUser: { username: 'guardia' }
+    currentUser: { id: 'guardia', username: 'guardia' }
   })
 }));
 
@@ -30,6 +30,7 @@ jest.mock('./ToastContext', () => ({
 jest.mock('../utils/offlineQueue', () => ({
   count: jest.fn(),
   listPending: jest.fn(),
+  listPendingFor: jest.fn(),
   listRejected: jest.fn(),
   enqueue: jest.fn(),
   remove: jest.fn(),
@@ -58,9 +59,9 @@ describe('OfflineQueueProvider', () => {
     offlineQueue.listRejected.mockResolvedValue([]);
     offlineQueue.remove.mockResolvedValue(true);
     offlineQueue.markRejected.mockResolvedValue({ status: 'rejected' });
-    offlineQueue.listPending.mockResolvedValue([
-      { id: 1, type: 'entry', payload: { type: 'personal', name: 'Juan Pérez' } },
-      { id: 2, type: 'entry', payload: { type: 'novedad', description: 'Corte de luz' } }
+    offlineQueue.listPendingFor.mockResolvedValue([
+      { id: 1, type: 'entry', ownerId: 'guardia', payload: { type: 'personal', name: 'Juan Pérez' } },
+      { id: 2, type: 'entry', ownerId: 'guardia', payload: { type: 'novedad', description: 'Corte de luz' } }
     ]);
     const rejected = Object.assign(new Error('DNI duplicado'), { status: 409 });
     apiFetch

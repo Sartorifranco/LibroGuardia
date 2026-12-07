@@ -28,9 +28,15 @@ function RejectedQueuePanel() {
         const { label, key } = describeQueuedItem(item);
         const reason = item.rejectReason || 'El servidor no aceptó el registro';
         const who = [label, key].filter(Boolean).join(' ');
+        let owner = '';
+        if (!item.ownedByCurrentUser) {
+          owner = item.ownerId
+            ? ` (lo cargó ${item.ownerId}; solo esa persona lo puede reintentar)`
+            : ' (no se sabe quién lo cargó; hay que cargarlo de nuevo)';
+        }
         return (
           <div key={item.id} className="rejected-queue__item">
-            <p>No se pudo enviar: {who} — {reason}</p>
+            <p>No se pudo enviar: {who} — {reason}{owner}</p>
             <div className="rejected-queue__actions">
               <button type="button" className="btn btn-secondary" onClick={() => retryRejected(item.id)}>
                 Reintentar
