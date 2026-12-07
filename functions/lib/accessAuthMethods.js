@@ -105,27 +105,20 @@ const findPersonByCredential = async (credentialCode = '') => {
   return null;
 };
 
-const findPersonByBiometricId = async (biometricExternalId = '') => {
-  const code = String(biometricExternalId || '').trim();
-  if (!code) return null;
-
-  const snap = await db.collection('people')
-    .where('biometricExternalId', '==', code)
-    .limit(1)
-    .get();
-
-  if (snap.empty) return null;
-  return {
-    person: { id: snap.docs[0].id, ...snap.docs[0].data() },
-    authorization: null,
-    method: 'biometric'
-  };
-};
+const BIOMETRIC_NOT_ACCEPTED_MESSAGE = 'Huella o rostro: no se acepta un ID escrito ni enviado por la estación. '
+  + 'La huella o el rostro los tiene que validar el controlador de la puerta.';
 
 const resolveScanContext = async ({ rawData, door }) => {
   const detected = detectAuthMethod(rawData);
   if (!detected.method) {
     return { ok: false, message: 'Datos de acceso vacíos' };
+  }
+
+  // El ID biométrico llega como texto del cliente (kiosco, guardia o estación con
+  // cuenta de kiosco): nada prueba que un lector haya coincidido. La huella/rostro
+  // solo vale en el controlador de borde, que lee el lector conectado a la puerta.
+  if (detected.method === 'biometric') {
+    return { ok: false, message: BIOMETRIC_NOT_ACCEPTED_MESSAGE, authMethod: 'biometric' };
   }
 
   if (!doorAllowsMethod(door, detected.method)) {
@@ -155,23 +148,6 @@ const resolveScanContext = async ({ rawData, door }) => {
     return {
       ok: false,
       message: 'Reconocimiento facial por cámara del puesto: pendiente de configuración del lector'
-    };
-  }
-
-  if (detected.method === 'biometric') {
-    const match = await findPersonByBiometricId(detected.payload);
-    if (!match) {
-      return { ok: false, message: 'Identidad biométrica no reconocida', authMethod: 'biometric' };
-    }
-    return {
-      ok: true,
-      authMethod: 'biometric',
-      biometricExternalId: detected.payload,
-      person: match.person,
-      authorization: null,
-      displayName: match.person?.name || match.person?.nombre || detected.payload,
-      idNumber: match.person?.dniNormalized || match.person?.idNumberNormalized || '',
-      parsed: null
     };
   }
 
@@ -213,6 +189,5 @@ module.exports = {
   detectAuthMethod,
   doorAllowsMethod,
   findPersonByCredential,
-  findPersonByBiometricId,
   resolveScanContext
 };
