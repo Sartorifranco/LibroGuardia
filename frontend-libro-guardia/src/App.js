@@ -629,7 +629,7 @@ function GuardiaLayout() {
                   {activeTab === 'novedad' && <NovedadPage />}
                   {(activeTab === 'historial' || activeTab === 'allRecords') && <HistorialPage />}
                   {activeTab === 'alarmas' && (
-                    (hasPermission(currentUser, 'alarmas.ver') || runtime.mode === 'lan')
+                    hasPermission(currentUser, 'alarmas.ver')
                       ? <GuardAlarmsPanel />
                       : <p className="theme-section-desc">No tenés permiso para ver las alarmas.</p>
                   )}
