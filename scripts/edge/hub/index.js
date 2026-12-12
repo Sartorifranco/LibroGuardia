@@ -26,6 +26,7 @@ const { LiveState } = require('./liveState');
 const { CommandRouter } = require('./commands');
 const { LanVerifier } = require('./lanSignCompat');
 const { createLanServer } = require('./lanServer');
+const lanSign = require('../lib/lanSign');
 const { watchCloudOnline } = require('./lanApi');
 const { visitorAlert } = require('./lanApi/visitors');
 const { makeHeadVerifier } = require('./headSignature');
@@ -243,7 +244,10 @@ class Hub {
 
   /** Levanta el servidor LAN. `port` 0 = efímero (tests). */
   listen(port = this.config.lan.port, host = this.config.lan.host) {
-    this.server = createLanServer({ hub: this, verifier: this.verifier, staticDir: this.config.lan.staticDir, log: this.log });
+    this.server = createLanServer({
+      hub: this, verifier: this.verifier, staticDir: this.config.lan.staticDir, log: this.log,
+      signTime: (body) => lanSign.signTimeHeaders({ privateKey: this.privateKey, deviceId: this.deviceId, timeMs: this.now(), body })
+    });
     return new Promise((resolve, reject) => {
       this.server.once('error', reject);
       this.server.listen(port, host, () => {

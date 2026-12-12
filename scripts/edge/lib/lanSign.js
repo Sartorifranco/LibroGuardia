@@ -255,7 +255,41 @@ function verifyHead(head, keys) {
 
 // ─────────────────────────── Cliente HTTP firmado ───────────────────────────
 
-/** Hora del servidor en ms: `x-mss-time` o, si falta, el header estándar `Date` (+500 ms, resolución 1 s). */
+// ─────────────────────────── Hora firmada del hub ───────────────────────────
+
+const timeSigningText = (deviceId, ts, bodyHash) => `time\n${deviceId}\n${ts}\n${bodyHash}`;
+
+/**
+ * Headers de hora firmada para una respuesta. `body` tiene que ser exactamente lo que viaja.
+ * @returns {Object<string,string>} x-mss-device, x-mss-time, x-mss-sig
+ */
+function signTimeHeaders({ privateKey, deviceId, timeMs, body = '' }) {
+  const ts = String(Math.round(Number(timeMs)));
+  return {
+    [HEADERS.device]: String(deviceId),
+    [TIME_HEADER]: ts,
+    [HEADERS.sig]: signString(privateKey, timeSigningText(String(deviceId), ts, sha256Hex(bodyBytes(body))))
+  };
+}
+
+/**
+ * Hora en ms si `x-mss-time` viene firmada por `deviceId` con `publicKey` sobre este body; si no, null.
+ * Es la única hora de otro equipo que puede usarse para decidir accesos.
+ */
+function verifyTimeHeaders(headers, body, { publicKey, deviceId } = {}) {
+  if (!publicKey || !deviceId) return null;
+  const dev = headerOf(headers, HEADERS.device);
+  const ts = headerOf(headers, TIME_HEADER);
+  const sig = headerOf(headers, HEADERS.sig);
+  if (!dev || !ts || !sig || String(dev) !== String(deviceId) || !/^\d{1,16}$/.test(String(ts))) return null;
+  const ok = verifyString(publicKey, timeSigningText(String(deviceId), String(ts), sha256Hex(bodyBytes(body))), String(sig));
+  return ok ? Number(ts) : null;
+}
+
+/**
+ * Hora del servidor en ms SIN verificar: `x-mss-time` o, si falta, el header `Date` (+500 ms, resolución 1 s).
+ * Solo informativa; para el reloj de accesos usar verifyTimeHeaders.
+ */
 function serverTimeFrom(headers) {
   const st = Number(headerOf(headers, TIME_HEADER));
   if (Number.isFinite(st) && st > 0) return st;
@@ -265,10 +299,12 @@ function serverTimeFrom(headers) {
 
 /**
  * fetch firmado (Node 20+). El body se serializa una sola vez y se firma exacto.
- * @returns {Promise<{status:number, ok:boolean, data:any, headers:Headers, rttMs:number, sentAtMs:number, serverTimeMs:number|null}>}
+ * `timeKey` ({publicKey, deviceId} del servidor): con él, `verifiedTimeMs` es la hora firmada por el servidor o null.
+ * @returns {Promise<{status:number, ok:boolean, data:any, headers:Headers, rttMs:number, sentAtMs:number,
+ *   serverTimeMs:number|null, verifiedTimeMs:number|null}>}
  */
 async function signedFetch(url, {
-  method = 'GET', body, privateKey, keyId, deviceId, timeoutMs = 10000, fetchFn = globalThis.fetch, now = () => Date.now()
+  method = 'GET', body, privateKey, keyId, deviceId, timeoutMs = 10000, fetchFn = globalThis.fetch, now = () => Date.now(), timeKey = null
 } = {}) {
   const u = new URL(url);
   const raw = body === undefined ? '' : (typeof body === 'string' ? body : JSON.stringify(body));
@@ -286,7 +322,9 @@ async function signedFetch(url, {
   } finally {
     clearTimeout(timer);
   }
-  const text = await res.text();
+  const rawRes = typeof res.arrayBuffer === 'function' ? Buffer.from(await res.arrayBuffer()) : Buffer.from(await res.text(), 'utf8');
+  const rttMs = now() - t0;
+  const text = rawRes.toString('utf8');
   let data = null;
   try {
     data = text ? JSON.parse(text) : null;
@@ -298,9 +336,10 @@ async function signedFetch(url, {
     ok: res.status >= 200 && res.status < 300,
     data,
     headers: res.headers,
-    rttMs: now() - t0,
+    rttMs,
     sentAtMs: t0,
-    serverTimeMs: serverTimeFrom(res.headers)
+    serverTimeMs: serverTimeFrom(res.headers),
+    verifiedTimeMs: timeKey ? verifyTimeHeaders(res.headers, rawRes, timeKey) : null
   };
 }
 
@@ -326,5 +365,7 @@ module.exports = {
   signHead,
   verifyHead,
   serverTimeFrom,
+  signTimeHeaders,
+  verifyTimeHeaders,
   signedFetch
 };
