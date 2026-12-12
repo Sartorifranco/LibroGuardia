@@ -140,25 +140,6 @@ const buildAuthorizationRecord = ({
   };
 };
 
-const findLegacyCitacion = async (idNumberNormalized, referenceDate) => {
-  const snap = await db.collection('citaciones')
-    .where('idNumberNormalized', '==', idNumberNormalized)
-    .where('appointmentDate', '==', referenceDate)
-    .limit(1)
-    .get();
-
-  if (snap.empty) return null;
-  const doc = snap.docs[0];
-  const data = doc.data();
-  return {
-    id: doc.id,
-    type: 'citacion',
-    ...data,
-    startDate: data.appointmentDate,
-    endDate: data.appointmentDate
-  };
-};
-
 const pickBestAuthorization = (docs, referenceDate) => {
   let match = null;
 
@@ -222,13 +203,8 @@ const resolveAuthorization = async (idNumber, referenceDate = todayDateString())
     }
   }
 
-  if (!idNumberNormalized) return null;
-
-  const legacy = await findLegacyCitacion(idNumberNormalized, referenceDate);
-  if (legacy) {
-    return { ...legacy, reason: 'citacion', priority: 1 };
-  }
-
+  // La colección `citaciones` es un duplicado legacy: no se marca inactiva al dar
+  // de baja la autorización, así que no puede habilitar un ingreso.
   return null;
 };
 
