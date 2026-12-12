@@ -27,10 +27,17 @@ const MIME = {
   '.txt': 'text/plain; charset=utf-8', '.map': 'application/json; charset=utf-8', '.webmanifest': 'application/manifest+json'
 };
 
-function sendJson(res, status, obj) {
+function sendSignedJson(res, status, obj, signTime) {
   const body = JSON.stringify(obj);
-  res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'content-length': Buffer.byteLength(body) });
+  res.writeHead(status, {
+    'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'content-length': Buffer.byteLength(body),
+    ...(signTime ? signTime(body) : {})
+  });
   res.end(body);
+}
+
+function sendJson(res, status, obj) {
+  return sendSignedJson(res, status, obj, null);
 }
 
 function readBody(req) {
@@ -83,8 +90,9 @@ function serveStatic(staticDir, urlPath, res) {
 /**
  * @param {{ hub:object, verifier:import('./lanSignCompat').LanVerifier, staticDir?:string|null, log?:object }} opts
  *   hub expone: ingestFromController(deviceId, body) → {ackSeq}, configSync, status()
+ *   signTime(body) → headers de hora firmada (lanSign.signTimeHeaders): el controlador solo toma la hora así.
  */
-function createLanServer({ hub, verifier, staticDir = null, log = console }) {
+function createLanServer({ hub, verifier, staticDir = null, log = console, signTime = null }) {
   const lanApi = createLanApi(hub);
   async function handle(req, res) {
     const url = req.url || '/';
@@ -92,6 +100,7 @@ function createLanServer({ hub, verifier, staticDir = null, log = console }) {
     const method = req.method || 'GET';
 
     if (pathname.startsWith('/edge/')) {
+      const sendJson = (r, status, obj) => sendSignedJson(r, status, obj, signTime);
       if (method === 'GET' && pathname === '/edge/status') return sendJson(res, 200, hub.status());
       const body = method === 'GET' || method === 'HEAD' ? Buffer.alloc(0) : await readBody(req);
       const v = verifier.verify({ method, url, headers: req.headers, body });

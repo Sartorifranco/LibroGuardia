@@ -8,7 +8,8 @@
  *   GET  /edge/config/chunks?names=a,b    → { chunks:{ a:{v, hash, body}, ... } }
  *   POST /edge/events  { deviceId, configVersionApplied, status, events:[...] } → { ackSeq }
  *        (events vacío = heartbeat cada heartbeatMs: el hub lo usa como lastSeenAt)
- * La hora del hub se toma de `x-mss-time` (ms) o del header estándar `Date`.
+ * La hora del hub solo se toma de `x-mss-time` firmado por el hub (lanSign.signTimeHeaders, clave
+ * config.hub.publicKey, equipo config.hub.deviceId) y solo en respuestas 2xx. `Date` y la hora sin firma no se usan.
  */
 
 const lanSign = require('../lib/lanSign');
@@ -27,27 +28,53 @@ class HubError extends Error {
  * Reloj del controlador: Date.now() corregido por el desfase medido contra el hub.
  * trusted: config `true/false`, o 'auto' = hay muestra reciente y |desfase| ≤ maxDriftMs.
  */
+const BACKSTEP_TOLERANCE_MS = 3000;
+
 class EdgeClock {
-  constructor({ trusted = 'auto', maxDriftMs = 120000, sampleMaxAgeMs = 6 * 3600 * 1000, systemNow = () => Date.now() } = {}) {
+  constructor({
+    trusted = 'auto', maxDriftMs = 120000, sampleMaxAgeMs = 6 * 3600 * 1000, systemNow = () => Date.now(), monoNow = () => performance.now()
+  } = {}) {
     this.mode = trusted;
     this.maxDriftMs = maxDriftMs;
     this.sampleMaxAgeMs = sampleMaxAgeMs;
     this.systemNow = systemNow;
+    this.monoNow = monoNow;
     this.offsetMs = 0;
     this.sampledAt = null;
     this.lastRttMs = null;
+    this.lastServerTimeMs = null;
+    this.lastSampleMono = null;
+    this.lastRejected = null;
   }
 
   now() {
     return this.systemNow() + this.offsetMs;
   }
 
-  /** Muestra de la hora del hub. Se descartan muestras con RTT alto (> 2 s). */
+  /**
+   * Muestra de la hora del hub, ya verificada por firma. Se descartan (y queda la muestra anterior):
+   * RTT alto (> 2 s), desfase mayor a maxDriftMs, y una hora del hub que retrocede respecto de la última
+   * muestra vigente (respuesta firmada vieja reenviada).
+   */
   sample(serverTimeMs, sentAtMs, rttMs) {
-    if (!Number.isFinite(serverTimeMs) || !Number.isFinite(sentAtMs) || !Number.isFinite(rttMs) || rttMs > 2000) return false;
-    this.offsetMs = Math.round(serverTimeMs - (sentAtMs + rttMs / 2));
+    if (!Number.isFinite(serverTimeMs) || !Number.isFinite(sentAtMs) || !Number.isFinite(rttMs) || rttMs < 0 || rttMs > 2000) return false;
+    const offsetMs = Math.round(serverTimeMs - (sentAtMs + rttMs / 2));
+    const reject = (reason) => {
+      this.lastRejected = { reason, offsetMs, at: this.systemNow() };
+      return false;
+    };
+    if (Math.abs(offsetMs) > this.maxDriftMs) return reject('drift');
+    const current = this.sampledAt !== null && this.systemNow() - this.sampledAt <= this.sampleMaxAgeMs;
+    if (current && this.lastServerTimeMs !== null) {
+      const expected = this.lastServerTimeMs + (this.monoNow() - this.lastSampleMono);
+      if (serverTimeMs <= this.lastServerTimeMs || serverTimeMs < expected - BACKSTEP_TOLERANCE_MS) return reject('backstep');
+    }
+    this.offsetMs = offsetMs;
     this.sampledAt = this.systemNow();
     this.lastRttMs = rttMs;
+    this.lastServerTimeMs = serverTimeMs;
+    this.lastSampleMono = this.monoNow();
+    this.lastRejected = null;
     return true;
   }
 
@@ -62,22 +89,30 @@ class EdgeClock {
   quality() {
     if (this.mode === true) return 'config';
     if (this.trusted()) return 'synced';
-    return this.sampledAt === null ? 'unsynced' : 'drift';
+    return this.sampledAt === null && this.lastRejected === null ? 'unsynced' : 'drift';
   }
 
   status() {
-    return { mode: this.mode, offsetMs: this.offsetMs, sampledAt: this.sampledAt, rttMs: this.lastRttMs, trusted: this.trusted(), quality: this.quality() };
+    return {
+      mode: this.mode, offsetMs: this.offsetMs, sampledAt: this.sampledAt, rttMs: this.lastRttMs, trusted: this.trusted(), quality: this.quality(),
+      lastRejected: this.lastRejected
+    };
   }
 }
 
 class HubClient {
   /**
-   * @param {{url:string, deviceId:string, privateKey:any, clock?:EdgeClock, timeoutMs?:number, fetchFn?:Function, systemNow?:()=>number}} opts
+   * @param {{url:string, deviceId:string, privateKey:any, hubDeviceId?:string, hubPublicKey?:any, clock?:EdgeClock,
+   *   timeoutMs?:number, fetchFn?:Function, systemNow?:()=>number}} opts
    */
-  constructor({ url, deviceId, privateKey, clock = null, timeoutMs = 8000, fetchFn = globalThis.fetch, systemNow = () => Date.now() }) {
+  constructor({
+    url, deviceId, privateKey, hubDeviceId = null, hubPublicKey = null, clock = null, timeoutMs = 8000, fetchFn = globalThis.fetch,
+    systemNow = () => Date.now()
+  }) {
     this.url = url ? String(url).replace(/\/+$/, '') : null;
     this.deviceId = deviceId;
     this.privateKey = privateKey;
+    this.timeKey = hubDeviceId && hubPublicKey ? { deviceId: hubDeviceId, publicKey: hubPublicKey } : null;
     this.clock = clock;
     this.timeoutMs = timeoutMs;
     this.fetchFn = fetchFn;
@@ -91,18 +126,19 @@ class HubClient {
     let res;
     try {
       res = await lanSign.signedFetch(`${this.url}${pathAndQuery}`, {
-        method, body, privateKey: this.privateKey, keyId: this.deviceId, timeoutMs: this.timeoutMs, fetchFn: this.fetchFn, now: this.systemNow
+        method, body, privateKey: this.privateKey, keyId: this.deviceId, timeoutMs: this.timeoutMs, fetchFn: this.fetchFn, now: this.systemNow,
+        timeKey: this.timeKey
       });
     } catch (err) {
       this.lastError = err.message;
       throw new HubError(`Hub inalcanzable: ${err.message}`, { code: 'HUB_UNREACHABLE' });
     }
-    if (this.clock && res.serverTimeMs !== null) this.clock.sample(res.serverTimeMs, res.sentAtMs, res.rttMs);
     if (!res.ok) {
       const msg = (res.data && (res.data.message || res.data.error)) || `Hub respondió ${res.status}`;
       this.lastError = msg;
       throw new HubError(msg, { status: res.status, code: (res.data && res.data.code) || 'HUB_HTTP', data: res.data });
     }
+    if (this.clock && res.verifiedTimeMs !== null) this.clock.sample(res.verifiedTimeMs, res.sentAtMs, res.rttMs);
     this.lastOkAt = this.systemNow();
     this.lastError = null;
     return res.data;
