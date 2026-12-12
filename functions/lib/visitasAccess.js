@@ -175,17 +175,33 @@ const findEligibleVisita = async ({
   return { visita: null, reason: 'visita_fuera_de_ventana' };
 };
 
-const markVisitaEstado = async (visitaId, estado) => {
-  if (!visitaId) return;
-  await db.collection(VISITAS).doc(visitaId).set({
-    estado,
-    updatedAt: FieldValue.serverTimestamp()
-  }, { merge: true });
-  require('./siteCompiler').markDirty({ visitas: [visitaId] });
-};
-
 const nextEstadoForMovement = (movementType) =>
   (movementType === 'egreso' ? 'egreso_registrado' : 'ingreso_registrado');
+
+/**
+ * Pasa la visita al estado del movimiento solo si sigue en el estado que se vio
+ * al autorizar. Lectura y escritura van en una transacción: dos lecturas
+ * solapadas del mismo pase no pueden usarlo las dos. Abrir la puerta recién
+ * cuando esto devuelve true.
+ * @returns {Promise<boolean>} false si la visita ya cambió (pase usado) o no existe.
+ */
+const consumeVisita = async (visitaId, { expectedEstado, movementType }) => {
+  if (!visitaId || !expectedEstado) return false;
+  const ref = db.collection(VISITAS).doc(visitaId);
+  const consumed = await db.runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    if (!snap.exists) return false;
+    const data = snap.data() || {};
+    if (data.estado !== expectedEstado) return false;
+    tx.update(ref, {
+      estado: nextEstadoForMovement(movementType),
+      updatedAt: FieldValue.serverTimestamp()
+    });
+    return true;
+  });
+  if (consumed) require('./siteCompiler').markDirty({ visitas: [visitaId] });
+  return consumed;
+};
 
 /** Defensa en profundidad: solo visitas del usuario autenticado. */
 const filterOwnVisitas = (visitas, userId) =>
@@ -356,7 +372,7 @@ module.exports = {
   isVisitaWithinWindow,
   findEligibleVisita,
   findVisitaByPassCode,
-  markVisitaEstado,
+  consumeVisita,
   nextEstadoForMovement,
   endOfArgentinaDay,
   toDate,

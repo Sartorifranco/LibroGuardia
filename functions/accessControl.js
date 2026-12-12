@@ -27,8 +27,7 @@ const { applyDoorRestrictionForIngreso } = require('./lib/doorAccess');
 const {
   findEligibleVisita,
   findVisitaByPassCode,
-  markVisitaEstado,
-  nextEstadoForMovement
+  consumeVisita
 } = require('./lib/visitasAccess');
 const { looksLikePassCode } = require('./lib/visitPassCode');
 
@@ -281,6 +280,7 @@ const decidirAcceso = async ({
         dniNormalized: dniNormalized || resolved.dniNormalized || visitaDni(visitaMatch.visita),
         allowedDoorIds: visitaMatch.allowedDoorIds,
         visitaId: visitaMatch.visita.id,
+        visitaEstado: visitaMatch.visita.estado,
         photoDataUrl: visitaMatch.visita.photoDataUrl || null
       };
     }
@@ -448,6 +448,7 @@ const decidirAcceso = async ({
         dniNormalized: dniNormalized || resolved.dniNormalized || visitaDni(visitaMatch.visita),
         allowedDoorIds,
         visitaId,
+        visitaEstado: visitaMatch.visita.estado,
         photoDataUrl: visitaMatch.visita.photoDataUrl || null
       };
     }
@@ -496,6 +497,30 @@ const decidirAcceso = async ({
   };
 };
 
+/**
+ * Registra el uso de la visita que autorizó (transacción contra el estado visto al
+ * decidir). En ingreso, si el pase ya se usó o no se pudo registrar, se deniega:
+ * llamar antes de abrir la puerta.
+ */
+const claimVisitaForDecision = async (decision, tipoMovimiento) => {
+  if (!decision?.authorized || !decision.visitaId) return decision;
+  const isEgreso = tipoMovimiento === 'egreso';
+  let consumed = false;
+  try {
+    consumed = await consumeVisita(decision.visitaId, {
+      expectedEstado: decision.visitaEstado,
+      movementType: isEgreso ? 'egreso' : 'ingreso'
+    });
+  } catch (err) {
+    console.error('[accessControl] No se pudo registrar el uso de la visita', err.message);
+    if (isEgreso) return decision;
+    return { ...decision, authorized: false, denialReason: 'error_interno', authorizationType: null, visitaId: null };
+  }
+  if (consumed || isEgreso) return decision;
+  console.log('[accessControl] Pase de visita ya usado', { visitaId: decision.visitaId });
+  return { ...decision, authorized: false, denialReason: 'pase_utilizado', authorizationType: null, visitaId: null };
+};
+
 const validarAcceso = async ({
   dni = '',
   nombre = '',
@@ -533,6 +558,8 @@ const validarAcceso = async ({
     };
   }
 
+  decision = await claimVisitaForDecision(decision, tipoMovimiento);
+
   const entryId = await writeAccessEntry({
     personId: decision.personId,
     authorizationId: decision.authorization?.id || decision.visitaId || null,
@@ -547,14 +574,6 @@ const validarAcceso = async ({
     registeredBy: guardId,
     doorId
   });
-
-  if (decision.authorized && decision.visitaId) {
-    try {
-      await markVisitaEstado(decision.visitaId, nextEstadoForMovement(tipoMovimiento));
-    } catch (err) {
-      console.error('[accessControl] No se pudo actualizar estado de visita', err.message);
-    }
-  }
 
   return {
     authorized: decision.authorized,
