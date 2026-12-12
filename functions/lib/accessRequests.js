@@ -46,6 +46,20 @@ const isGlobalApprover = (actor) => actor?.role === 'admin'
 const isCompanyApprover = (actor) => Array.isArray(actor?.permissions)
   && actor.permissions.includes('autorizaciones.aprobar');
 
+/** Guardia, jefe, admin o quien aprueba todas: pueden pedir para cualquier empresa. */
+const mayPickEmpresa = (actor) => isGlobalApprover(actor)
+  || actor?.role === 'guardia'
+  || actor?.role === 'supervisor';
+
+/**
+ * El resto pide siempre para la empresa de su perfil: la del cuerpo se ignora,
+ * porque decide qué responsable ve y aprueba la solicitud.
+ */
+const empresaInputFor = (actor, { empresaId, companyName }) => {
+  if (mayPickEmpresa(actor)) return { empresaId, companyName };
+  return { empresaId: actor?.empresaId || null, companyName: '' };
+};
+
 const samePerson = (actor, solicitadoPor) => {
   const id = String(actor?.id || '');
   const name = String(actor?.username || '');
@@ -255,10 +269,10 @@ const buildRecord = async (input, actor) => {
   const hastaMs = parseInstant(input.hasta || input.endDate || input.desde || input.startDate, { endOfDay: true });
   if (!desdeMs || !hastaMs) throw httpError(400, 'Indicá desde y hasta cuándo.');
   if (hastaMs < desdeMs) throw httpError(400, 'La fecha de fin no puede ser anterior al inicio.');
-  const empresa = await resolveEmpresa({
+  const empresa = await resolveEmpresa(empresaInputFor(actor, {
     empresaId: input.empresaId || input.persona?.empresaId,
     companyName: input.company || input.companyName || input.empresaNombre
-  });
+  }));
   const puertas = await resolvePuertas({
     destinoId: input.destinoId,
     destinationName: input.destination || input.destinoNombre,
@@ -586,12 +600,13 @@ const recordEmergencyReview = async ({
   const fullReason = `${label}: ${reasonText}`;
   const ahora = Date.now();
   const finDia = parseInstant(new Date().toISOString().slice(0, 10), { endOfDay: true });
-  const empresa = await resolveEmpresa({ empresaId, companyName: company });
+  const empresaInput = empresaInputFor(actor, { empresaId, companyName: company });
+  const empresa = await resolveEmpresa(empresaInput);
   const requestRef = await db.collection(COLLECTION).add({
     tipo: 'excepcion',
     persona: { name, dni: dni || '', empresaId: empresa.id, personId: null },
     empresaId: empresa.id,
-    empresaNombre: empresa.nombre || company || '',
+    empresaNombre: empresa.nombre || empresaInput.companyName || '',
     destinoId: null,
     destinoNombre: destination || '',
     puertas: doorId ? [String(doorId)] : [],
